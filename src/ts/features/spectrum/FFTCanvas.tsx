@@ -4147,11 +4147,10 @@ const FFTCanvas = memo(
       hasPresentedSpectrumFrameRef.current = false;
       hasPresentedStandbySpectrumRef.current = false;
       resetTemporalAveragingState();
-      clearSpectrumBackbuffer();
+      // Keep the presented textures until the replacement draw completes.
       lastPresentedSourceIdRef.current = null;
     }, [
       cleanupWebGPUFIFOWaterfall,
-      clearSpectrumBackbuffer,
       resetTemporalAveragingState,
       waterfallBufferRef,
     ]);

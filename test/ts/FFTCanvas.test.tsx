@@ -1287,6 +1287,27 @@ const testWhenClassifierSourceUnavailable = hasEncryptedClassifierSource
     expect(dataRef.current).toBe(previousFrame);
   });
 
+  it("does not resize the painted canvas when a replacement source frame arrives", async () => {
+    const dataRef = { current: { source_id: "mock-apt", waveform: new Float32Array([1, 2, 3, 4]) } as any };
+    const renderCanvas = (source: string) => (
+      <TestWrapper><MemoryRouter><SpectrumProvider><ThemeProvider theme={mockTheme}>
+        <FFTCanvas {...defaultProps} dataRef={dataRef} expectedSourceId={source} visualizerSessionKey={source} />
+      </ThemeProvider></SpectrumProvider></MemoryRouter></TestWrapper>
+    );
+    drawSpectrumMock.mockClear();
+    const { rerender } = render(renderCanvas("mock-apt"));
+    await waitFor(() => expect(drawSpectrumMock).toHaveBeenCalled());
+    const canvas = screen.getByTestId("fft-spectrum-gpu-canvas") as HTMLCanvasElement;
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, "width")!;
+    const resize = jest.fn();
+    Object.defineProperty(canvas, "width", { configurable: true, get: () => descriptor.get!.call(canvas), set: value => { resize(value); descriptor.set!.call(canvas, value); } });
+    dataRef.current = { source_id: "rtl-sdr", waveform: new Float32Array([4, 3, 2, 1]) };
+    drawSpectrumMock.mockClear();
+    rerender(renderCanvas("rtl-sdr"));
+    await waitFor(() => expect(drawSpectrumMock).toHaveBeenCalled());
+    expect(resize).not.toHaveBeenCalled();
+  });
+
   it("repaints a paused canvas when a stale source frame arrives after a reset", async () => {
     // A source switch while paused advances the reset epoch and wipes the GPU
     // buffers and the paused-frame cache. The transport ref can still hold the
