@@ -242,6 +242,10 @@ overflow-checks = false
 codegen-units = 16
 incremental = true
 
+# Optimize the backend less aggressively to shorten test rebuilds.
+[profile.dev-incremental.package.n-apt-backend]
+opt-level = 1
+
 [profile.release]
 incremental = true
 opt-level = 3

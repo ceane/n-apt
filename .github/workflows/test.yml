@@ -109,7 +109,6 @@ jobs:
     env:
       # Include newly installed native libraries when restoring older Cargo caches.
       PKG_CONFIG_PATH: /usr/lib/x86_64-linux-gnu/pkgconfig
-      CARGO_PROFILE_DEV_INCREMENTAL_OPT_LEVEL: '1'
 
     services:
       redis:
