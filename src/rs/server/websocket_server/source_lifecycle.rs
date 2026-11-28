@@ -223,8 +223,16 @@ pub(crate) fn activate_source(
       if !previous_source_is_transmitting {
         shared_state.set_source_pause_state(&current_source_id, true);
       }
+      // A newly opened device has no source-specific session to restore.
+      // Warm devices retain their own rate when no explicit rate was supplied.
+      let switch_rate = sample_rate
+        .or_else(|| (!was_warm).then(|| processor.get_sample_rate()));
+      let retry_rate = switch_rate.or_else(|| {
+        let rate = new_device.get_sample_rate();
+        (rate >= 3_200_000).then_some(rate)
+      });
       let mut swap_result = processor
-        .swap_device_keep_warm_with_sample_rate(new_device, sample_rate);
+        .swap_device_keep_warm_with_sample_rate(new_device, switch_rate);
       if swap_result.is_err() && was_warm {
         warn!(
           "Warm SDR source {} did not resume; reopening once",
@@ -233,7 +241,7 @@ pub(crate) fn activate_source(
         match open_device_for_source_id(shared_state, &source_id) {
           Ok(replacement) => {
             swap_result = processor
-              .swap_device_keep_warm_with_sample_rate(replacement, sample_rate);
+              .swap_device_keep_warm_with_sample_rate(replacement, retry_rate);
           }
           Err(error) => {
             // The failed swap is transactional: the warm handle was already

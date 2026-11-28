@@ -805,9 +805,8 @@ impl SdrProcessor {
 
   /// Swap devices while honoring a frontend-selected Whole Channel rate.
   ///
-  /// When no rate is supplied, the live rate of the outgoing device is carried
-  /// over so a source switch does not reset the acquisition window to the
-  /// static configuration default.
+  /// Without an explicit rate, retain a configured incoming device's rate.
+  /// A new device below the receive floor falls back to the outgoing rate.
   pub fn swap_device_keep_warm_with_sample_rate(
     &mut self,
     mut device: Box<dyn SdrDevice>,
@@ -823,11 +822,10 @@ impl SdrProcessor {
     // The bounded retry lets the old async reader finish before settings or a
     // new reader touch the same USB handle.
     stop_warm_device(device.as_mut())?;
-    // A swap without an explicit rate keeps the rate the user is currently
-    // listening to. Falling back to the YAML default silently reset a
-    // frontend-requested Whole Channel window whenever the active source
-    // changed (hot-plug attach, source switch, or recovery).
+    // Keep the incoming device's configured rate when it has one. Otherwise
+    // carry over the live rate instead of resetting to the YAML default.
     let live_sample_rate = self.device.get_sample_rate();
+    let incoming_sample_rate = device.get_sample_rate();
     let previous_device = std::mem::replace(&mut self.device, device);
     self.device_generation += 1;
     self.detached = false;
@@ -846,7 +844,10 @@ impl SdrProcessor {
 
     // Push current config to the new hardware
     let settings = crate::server::utils::load_sdr_settings();
-    let fallback_sample_rate = if live_sample_rate > 0 {
+    let receive_floor = settings.min_receive_sample_rate.unwrap_or(3_200_000);
+    let fallback_sample_rate = if incoming_sample_rate >= receive_floor {
+      incoming_sample_rate
+    } else if live_sample_rate > 0 {
       live_sample_rate
     } else {
       settings.sample_rate
@@ -859,8 +860,11 @@ impl SdrProcessor {
         gain: Some(settings.gain.tuner_gain),
         ppm: Some(settings.ppm.round().clamp(-200.0, 200.0) as i32),
         app_ppm: Some(
-          settings.app_ppm.unwrap_or(settings.ppm).round().clamp(-200.0, 200.0)
-            as i32,
+          settings
+            .app_ppm
+            .unwrap_or(settings.ppm)
+            .round()
+            .clamp(-200.0, 200.0) as i32,
         ),
         use_app_ppm_correction: Some(settings.use_app_ppm_correction),
         tuner_agc: Some(settings.gain.tuner_agc),
@@ -3385,6 +3389,25 @@ mod hackrf_settings_tests {
       .lock()
       .unwrap()
       .contains(&"sample_rate:4372000".to_string()));
+  }
+
+  #[test]
+  fn warm_swap_restores_the_incoming_devices_sample_rate() {
+    let mut processor =
+      SdrProcessor::with_device(Box::new(RecordingDevice::default()))
+        .expect("processor");
+    processor.set_sample_rate(3_200_000).expect("RTL rate");
+    let replacement = RecordingDevice {
+      sample_rate: 18_250_000,
+      max_sample_rate: 20_000_000,
+      ..Default::default()
+    };
+
+    processor
+      .swap_device_keep_warm(Box::new(replacement))
+      .expect("warm swap");
+
+    assert_eq!(processor.get_sample_rate(), 18_250_000);
   }
 
   #[test]
