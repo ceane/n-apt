@@ -2415,7 +2415,10 @@ const syncManagedStreamSubscriptions = (
           getStreamDeliveryDemandPolicy({ sourceId: rxSourceId, mode: "rx" }),
         );
         const paused = subscriberPausedBySource.get(rxSourceId);
-        if (paused !== undefined) subscription.setPaused(paused);
+        // The resume may have arrived while subscribe() was still pending.
+        // Absence from the map means playing, and must undo a subscription
+        // that was initially created with paused=true.
+        subscription.setPaused(paused === true);
         if (pendingManagedRxFrameRequestSourceId === rxSourceId) {
           pendingManagedRxFrameRequestSourceId = null;
           // Put the latest universal center on the managed device stream
