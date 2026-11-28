@@ -322,7 +322,7 @@ describe("WebGPU stream reset", () => {
     );
     expect(selection).toEqual({
       clearLiveFrame: true,
-      advanceResetEpoch: true,
+      advanceResetEpoch: false,
     });
 
     const commit = resolveWebGpuStreamTransition(
@@ -343,7 +343,7 @@ describe("WebGPU stream reset", () => {
     });
   });
 
-  test("invalidates the painted graph at every source selection boundary", () => {
+  test("keeps the canvas mounted across source selection", () => {
     expect(
       resolveWebGpuStreamTransition(
         {
@@ -359,7 +359,7 @@ describe("WebGPU stream reset", () => {
       ),
     ).toEqual({
       clearLiveFrame: true,
-      advanceResetEpoch: true,
+      advanceResetEpoch: false,
     });
   });
 

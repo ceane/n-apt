@@ -962,9 +962,7 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
   const isSwitchingLiveSource = isLiveSourceHandoffPending(liveSourceLifecycle);
   const isSourceHandoffOverlayPending =
     !hasTargetFrozenFrame && isLiveSourceAwaitingFrame(liveSourceLifecycle);
-  // Use selectedSourceId for the reset key so it changes when user selects a new source,
-  // even before it becomes the active streaming source. This ensures GPU state resets
-  // during the loading phase when switching from mock to hardware.
+  // Keep the visualizer mounted during source handoffs; reconnects reset it.
   const visualizerLifecycleKey = getVisualizerLifecycleKey({
     epoch: webGpuStreamResetEpoch,
   });
@@ -3079,7 +3077,7 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
                 />
               ) : null}
               <FFTAndWaterfall
-                key={`${visualizerLifecycleKey}:${selectedStreamMode}`}
+                key={visualizerLifecycleKey}
                 ref={fftCanvasRef}
                 txSlider={
                   showTxSlider && canShowTxSlider

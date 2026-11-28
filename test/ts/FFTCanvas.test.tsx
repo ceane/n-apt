@@ -962,6 +962,15 @@ const testWhenClassifierSourceUnavailable = hasEncryptedClassifierSource
     );
   });
 
+  it("does not invent a loading placeholder while the shared grace period is active", () => {
+    render(
+      <TestWrapper><MemoryRouter><SpectrumProvider>
+        <FFTCanvas {...defaultProps} dataRef={{ current: null }} deferLoadingPlaceholder />
+      </SpectrumProvider></MemoryRouter></TestWrapper>,
+    );
+    expect(screen.queryByText("Waiting for the first frame to arrive.")).not.toBeInTheDocument();
+  });
+
   it("shows a loading placeholder with the source label while awaiting data", async () => {
     render(
       <TestWrapper>

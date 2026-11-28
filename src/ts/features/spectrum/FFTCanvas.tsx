@@ -1358,6 +1358,8 @@ export interface FFTCanvasProps {
   placeholderErrorReason?: string | null;
   /** Optional explicit placeholder state for non-loading display modes. */
   placeholderState?: CanvasPlaceholderState | null;
+  /** Let the parent delay the canvas-owned loading placeholder. */
+  deferLoadingPlaceholder?: boolean;
   /** Source lifecycle policy for stale-frame suppression and standby retention. */
   presentationPolicy?: LiveSourcePresentationPolicy;
   /** Vertically invert the FFT power plot for visual diagnostics. */
@@ -1674,6 +1676,7 @@ const FFTCanvas = memo(
       isWaterfallCleared = false,
       onResetWaterfallCleared,
       awaitingDeviceData = false,
+      deferLoadingPlaceholder = false,
       expectedSourceId = null,
       frameSourceIdFallback = null,
       visualizerMachine,
@@ -3185,7 +3188,7 @@ const FFTCanvas = memo(
           };
         }
 
-        if (isLoadingPlaceholder || awaitingDeviceData) {
+        if (!deferLoadingPlaceholder && (isLoadingPlaceholder || awaitingDeviceData)) {
           return {
             kind: "loading",
             sourceLabel: placeholderSourceLabel,
@@ -3200,6 +3203,7 @@ const FFTCanvas = memo(
         return null;
       }, [
         isLoadingPlaceholder,
+        deferLoadingPlaceholder,
         placeholderErrorReason,
         placeholderSourceLabel,
         placeholderPaneLabel,
@@ -4266,7 +4270,7 @@ const FFTCanvas = memo(
           isStandby,
           presentationPolicy,
           awaitingDeviceData,
-          isLoadingPlaceholder,
+          isLoadingPlaceholder: isLoadingPlaceholder && !deferLoadingPlaceholder,
           isDeviceConnected,
           placeholderErrorReason,
           explicitPlaceholderState: explicitPlaceholderStateRef.current,
@@ -5995,6 +5999,7 @@ const FFTCanvas = memo(
         frameSourceIdFallback,
         placeholderErrorReason,
         isLoadingPlaceholder,
+        deferLoadingPlaceholder,
         hasRenderedSpectrumFrame,
         frontendFftSize,
         readWorkerSpectrum,

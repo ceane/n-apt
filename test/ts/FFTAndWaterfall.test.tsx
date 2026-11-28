@@ -806,6 +806,7 @@ describe("FFTAndWaterfall", () => {
     let fftProps =
       fftCanvasMock.mock.calls[fftCanvasMock.mock.calls.length - 1]?.[0];
     expect(fftProps?.placeholderState).toBeUndefined();
+    expect(fftProps?.deferLoadingPlaceholder).toBe(true);
 
     act(() => {
       jest.advanceTimersByTime(1);
@@ -813,6 +814,7 @@ describe("FFTAndWaterfall", () => {
     fftProps =
       fftCanvasMock.mock.calls[fftCanvasMock.mock.calls.length - 1]?.[0];
     expect(fftProps?.placeholderState).toMatchObject({ kind: "loading" });
+    expect(fftProps?.deferLoadingPlaceholder).toBe(false);
     jest.useRealTimers();
   });
 

@@ -553,6 +553,7 @@ const FFTAndWaterfall = forwardRef<FFTCanvasHandle, FFTAndWaterfallProps>(
               txSliderAllowed={canShowTxSlider}
               interactionDisabled={isGlobalLoading}
               awaitingDeviceData={sharedAwaitingDeviceData}
+              deferLoadingPlaceholder={!shouldRenderPlaceholderNow}
               placeholderSourceLabel={props.placeholderSourceLabel}
               placeholderPaneLabel="FFT"
               placeholderErrorReason={placeholderErrorReason}
