@@ -119,8 +119,6 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
 
       - name: Setup Node.js for authenticated Redis test provisioning
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -154,13 +152,7 @@ jobs:
       - name: Compile check (warnings are errors)
         run: RUSTFLAGS="-D warnings" cargo check --profile dev-incremental --workspace --all-targets
 
-      - name: Run capture integrity regression tests
-        run: |
-          cargo test --no-default-features --profile dev-incremental --lib authenticated_capture_tests
-          cargo test --no-default-features --profile dev-incremental --lib capture_export_integrity_tests
-          cargo test --no-default-features --profile dev-incremental --test iq_capture_format_acceptance backend_fido_files_use_stable_vault_key_and_fail_closed
-
-      - name: Run Rust tests
+      - name: Run Rust tests and capture integrity regressions
         run: |
           all_tests=(
             authentication_tests
@@ -182,13 +174,15 @@ jobs:
             stream_command_proptests
           )
 
-          run_selected_tests() {
-            for test_name in "$@"; do
-              cargo nextest run --no-default-features --cargo-profile dev-incremental --test "$test_name"
-            done
-          }
-
-          run_selected_tests "${all_tests[@]}"
+          targets=(--lib --test iq_capture_format_acceptance)
+          for target in "${all_tests[@]}"; do
+            targets+=(--test "$target")
+          done
+          # Build all selected binaries together. Serialize execution because
+          # several integration tests share Redis state.
+          cargo nextest run --no-default-features --cargo-profile dev-incremental \
+            "${targets[@]}" --test-threads 1 \
+            -E '((kind(lib) & (test(authenticated_capture_tests) | test(capture_export_integrity_tests))) | (binary(=iq_capture_format_acceptance) & test(=backend_fido_files_use_stable_vault_key_and_fail_closed)) | (kind(test) - binary(=iq_capture_format_acceptance)))'
         env:
           UNSAFE_LOCAL_USER_PASSWORD: n-apt-dev-key
           PROPTEST_SEED: "0xdeadbeef00000001"
