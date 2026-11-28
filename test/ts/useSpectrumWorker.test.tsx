@@ -24,7 +24,13 @@ test("submits on frame arrival and notifies the renderer as soon as FFT complete
   mockWorker.postMessage.mockClear();
   mockWorker.terminate.mockClear();
   const frameRef = { current: makeFrame(1) };
-  const config = { fftSize: 8, offsetDb: 0, windowType: "hanning" };
+  const config = {
+    fftSize: 8,
+    offsetDb: 0,
+    windowType: "hanning",
+    ppm: 0,
+    applyPpmCorrection: false,
+  };
   const onSpectrumReady = jest.fn();
   const { result, unmount } = renderHook(() => useSpectrumWorker({
     frameRef, config, onSpectrumReady,
@@ -48,7 +54,13 @@ test("submits the latest frame when the shared frame runtime signals arrival", (
   const frameRef = { current: makeFrame(1) };
   const { unmount } = renderHook(() => useSpectrumWorker({
     frameRef,
-    config: { fftSize: 8, offsetDb: 0, windowType: "hanning" },
+    config: {
+      fftSize: 8,
+      offsetDb: 0,
+      windowType: "hanning",
+      ppm: 0,
+      applyPpmCorrection: false,
+    },
   }));
   frameRef.current = makeFrame(2);
   act(() => notifyFrameArrival());

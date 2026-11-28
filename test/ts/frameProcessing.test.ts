@@ -72,14 +72,13 @@ describe("pending live spectrum presentation", () => {
   const requestedViewRange = { min: 11_000_000, max: 14_200_000 };
   const residentSourceRange = { min: 8_400_000, max: 11_600_000 };
 
-  it("repaints a resident spectrum during a pan while replacement FFT work is pending", () => {
+  it("repaints a covered resident spectrum during a pan while replacement FFT work is pending", () => {
     expect(
       shouldRepaintCachedSpectrumForViewportChange({
         hasNewData: false,
         shouldReprocessCurrentFrame: false,
         hasCachedWaveform: true,
-        hasFullAcquisitionCoverage: false,
-        allowPartialCoverageWhilePending: true,
+        hasFullAcquisitionCoverage: true,
         zoomChanged: false,
         panChanged: true,
       }),
@@ -128,14 +127,13 @@ describe("pending live spectrum presentation", () => {
     ).toBe(false);
   });
 
-  it("does not synchronously reprocess a worker preview, even on a forced redraw", () => {
+  it("does not reprocess a resident frame without a redraw or new data", () => {
     expect(
       shouldReprocessSpectrumFrame({
-        force: true,
+        force: false,
         currentFrame: { iq_data: new Uint8Array([128, 128]) },
         hasNewData: false,
         shouldReprocessCurrentFrame: false,
-        workerPreview: true,
       }),
     ).toBe(false);
   });

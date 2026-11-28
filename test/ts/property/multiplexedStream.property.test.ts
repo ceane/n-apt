@@ -170,7 +170,7 @@ describe("multiplexed stream makeFrame fuzz", () => {
           socket.onmessage({ data: envelope });
           await new Promise((resolve) => setTimeout(resolve, 0));
 
-          const frameEvent = events.at(-1);
+          const frameEvent = events[events.length - 1];
           expect(frameEvent?.type).toBe("stream_frame");
           if (frameEvent?.type !== "stream_frame") return;
           expect(frameEvent.centerFrequencyHz).toBe(centerFrequencyHz);

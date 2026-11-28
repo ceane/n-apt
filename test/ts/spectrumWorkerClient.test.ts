@@ -7,7 +7,13 @@ const frame = (sequence: number, source = "mock-apt") => ({
   options_revision: 1, sequence, timestamp: sequence, sample_rate: 3200000,
   center_frequency_hz: 10000000, iq_data: new Uint8Array(32),
 }) as LiveFrameData;
-const config = { fftSize: 8, offsetDb: 0, windowType: "hanning" };
+const config = {
+  fftSize: 8,
+  offsetDb: 0,
+  windowType: "hanning",
+  ppm: 0,
+  applyPpmCorrection: false,
+};
 
 test("keeps an unread full FFT when the next frame preview arrives before paint", () => {
   const worker: any = { postMessage: jest.fn(), terminate: jest.fn() };

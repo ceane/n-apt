@@ -37,7 +37,7 @@ describe("resident spectrum while a replacement FFT is pending", () => {
   });
 
   test("requires explicit source and stream epoch ownership", () => {
-    const legacy = frame({ protocol_version: 1, stream_epoch: undefined });
+    const legacy = frame({ stream_epoch: undefined });
     expect(
       canReuseResidentSpectrumWhileWorkerPending(frame(), legacy),
     ).toBe(false);

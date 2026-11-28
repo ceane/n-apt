@@ -2377,6 +2377,7 @@ async fn copy_capture_artifacts_verbatim(
   Ok(saved)
 }
 
+#[cfg(test)]
 async fn copy_capture_artifacts_to_directory(
   artifacts: &[crate::server::types::CaptureArtifact],
   destination: &Path,

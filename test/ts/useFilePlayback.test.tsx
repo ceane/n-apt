@@ -178,7 +178,7 @@ describe("useFilePlayback automatic processing", () => {
 
     function Stitcher() {
       const [, setRenderCount] = React.useState(0);
-      useStitchingLogic({
+      useFilePlayback({
         selectedFiles: [file],
         stitchTrigger: null,
         stitchSourceSettings: { gain: 0, ppm: 0 },
