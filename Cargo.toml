@@ -16,6 +16,7 @@ doctest = false
 [[bin]]
 name = "n-apt-backend"
 path = "src/rs/server/main_bin.rs"
+required-features = ["native-binaries"]
 
 [[test]]
 name = "fft_processor_tests"
@@ -120,10 +121,12 @@ path = "test/rust/stream_command_proptests.rs"
 [[bin]]
 name = "live_stream_test"
 path = "src/rs/bin/live_stream_test.rs"
+required-features = ["native-binaries"]
 
 [[bin]]
 name = "dump_config"
 path = "src/rs/bin/dump_config.rs"
+required-features = ["native-binaries"]
 
 [[bench]]
 name = "pipeline_benchmarks"
@@ -134,7 +137,8 @@ harness = false
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(rs_decrypted)'] }
 
 [features]
-default = []
+default = ["native-binaries"]
+native-binaries = []
 mock_apt_metal = ["dep:metal"]
 
 [dependencies]
@@ -254,6 +258,7 @@ overflow-checks = false
 [[bin]]
 name = "test_fft"
 path = "src/rs/bin/test_fft.rs"
+required-features = ["native-binaries"]
 
 # `metal` (used by the `mock_apt_metal` feature) depends on `block`, whose latest
 # release 0.1.6 trips the deny-by-default `uninhabited_static` future-incompat lint

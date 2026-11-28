@@ -156,9 +156,9 @@ jobs:
 
       - name: Run capture integrity regression tests
         run: |
-          cargo test --profile dev-incremental --lib authenticated_capture_tests
-          cargo test --profile dev-incremental --lib capture_export_integrity_tests
-          cargo test --profile dev-incremental --test iq_capture_format_acceptance backend_fido_files_use_stable_vault_key_and_fail_closed
+          cargo test --no-default-features --profile dev-incremental --lib authenticated_capture_tests
+          cargo test --no-default-features --profile dev-incremental --lib capture_export_integrity_tests
+          cargo test --no-default-features --profile dev-incremental --test iq_capture_format_acceptance backend_fido_files_use_stable_vault_key_and_fail_closed
 
       - name: Run Rust tests
         run: |
@@ -184,7 +184,7 @@ jobs:
 
           run_selected_tests() {
             for test_name in "$@"; do
-              cargo nextest run --cargo-profile dev-incremental --test "$test_name"
+              cargo nextest run --no-default-features --cargo-profile dev-incremental --test "$test_name"
             done
           }
 

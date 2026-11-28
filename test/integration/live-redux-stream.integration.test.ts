@@ -159,27 +159,34 @@ describe("live Redux/source-mode stream harness", () => {
     await harness.setTransmit(false, MOCK_TX_SOURCE_ID);
     await harness.selectSource(MOCK_TX_SOURCE_ID);
     await harness.viewSource(MOCK_TX_SOURCE_ID);
-    const subscribedTx = await harness.waitFor(
-      () => harness.snapshot(),
-      (value) =>
-        value.managed.tx.sourceId === MOCK_TX_SOURCE_ID &&
-        value.managed.tx.hasSubscription &&
-        value.redux.sourceTransportByMode.tx?.sourceId === MOCK_TX_SOURCE_ID,
-    );
-    const previousFrame = subscribedTx.txPresentation;
-    await harness.requestNextStandbyFrame();
-
-    const standby = await harness.waitFor(
-      () => harness.snapshot(),
-      (value) =>
-        value.txPresentation.sourceId === MOCK_TX_SOURCE_ID &&
-        value.txPresentation.hasFrame &&
-        value.txPresentation.frameStatus === "standby" &&
-        (value.txPresentation.streamEpoch !== previousFrame.streamEpoch ||
-          (value.txPresentation.sequence ?? 0) >
-            (previousFrame.sequence ?? 0)),
-      20_000,
-    );
+    const requestFreshStandby = async () => {
+      const previous = harness.snapshot().txPresentation;
+      let nextRequestAt = 0;
+      return harness.waitFor(
+        () => {
+          const snapshot = harness.snapshot();
+          if (
+            snapshot.redux.sourceStatuses[MOCK_TX_SOURCE_ID] === "standby" &&
+            snapshot.managed.tx.sourceId === MOCK_TX_SOURCE_ID &&
+            snapshot.managed.tx.hasSubscription &&
+            !snapshot.managed.tx.subscribePending &&
+            Date.now() >= nextRequestAt
+          ) {
+            nextRequestAt = Date.now() + 250;
+            return harness.requestNextStandbyFrame().then(() => harness.snapshot());
+          }
+          return snapshot;
+        },
+        (value) =>
+          value.txPresentation.sourceId === MOCK_TX_SOURCE_ID &&
+          value.txPresentation.frameStatus === "standby" &&
+          value.txPresentation.hasFrame &&
+          value.txPresentation.streamEpoch === value.managed.tx.streamEpoch &&
+          (value.txPresentation.streamEpoch !== previous.streamEpoch ||
+            (value.txPresentation.sequence ?? 0) > (previous.sequence ?? 0)),
+      );
+    };
+    const standby = await requestFreshStandby();
     const standbySequence = standby.txPresentation.sequence ?? 0;
 
     await harness.setTransmit(true, MOCK_TX_SOURCE_ID);
@@ -197,15 +204,7 @@ describe("live Redux/source-mode stream harness", () => {
     );
 
     await harness.setTransmit(false, MOCK_TX_SOURCE_ID);
-    await harness.requestNextStandbyFrame();
-    const stopped = await harness.waitFor(
-      () => harness.snapshot(),
-      (value) =>
-        value.redux.sourceStatuses[MOCK_TX_SOURCE_ID] === "standby" &&
-        value.txPresentation.frameStatus === "standby" &&
-        value.txPresentation.hasFrame,
-      20_000,
-    );
+    const stopped = await requestFreshStandby();
     const stoppedSequence = stopped.txPresentation.sequence ?? 0;
 
     await harness.setTransmit(true, MOCK_TX_SOURCE_ID);

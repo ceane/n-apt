@@ -145,7 +145,7 @@ export type LiveReduxStreamHarness = {
    */
   quiesce(timeoutMs?: number): Promise<void>;
   waitFor<T>(
-    read: () => T,
+    read: () => T | Promise<T>,
     predicate: (value: T) => boolean,
     timeoutMs?: number,
   ): Promise<T>;
@@ -816,10 +816,10 @@ export const createLiveReduxStreamHarness = async (
 
     async waitFor(read, predicate, timeoutMs = 15_000) {
       const deadline = Date.now() + timeoutMs;
-      let value = read();
+      let value = await read();
       while (!predicate(value) && Date.now() < deadline) {
         await sleep(pollIntervalMs);
-        value = read();
+        value = await read();
       }
       if (!predicate(value)) {
         throw new Error(
