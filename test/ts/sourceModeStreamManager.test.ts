@@ -454,6 +454,21 @@ describe("SourceModeStreamManager", () => {
     );
   });
 
+  it("resumes a retained paused stream when a playing subscriber returns", async () => {
+    const { factory, transports } = createTransportFactory();
+    const manager = createSourceModeStreamManager({ transportFactory: factory });
+    const key: StreamKey = { sourceId: "rtl-sdr", mode: "rx" };
+    const first = await manager.subscribe(key, rxOptions(), () => {}, { paused: true });
+    first.unsubscribe();
+
+    await manager.subscribe(key, rxOptions(), () => {});
+
+    expect(transports).toHaveLength(1);
+    expect(transports[0].sent[transports[0].sent.length - 1]).toEqual(
+      expect.objectContaining({ type: "stream_set_paused", paused: false }),
+    );
+  });
+
   it("retains the stable backend stream identity after hydration", async () => {
     const { factory, transports } = createTransportFactory();
     const manager = createSourceModeStreamManager({ transportFactory: factory });

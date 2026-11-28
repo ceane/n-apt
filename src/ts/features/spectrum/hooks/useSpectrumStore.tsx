@@ -3170,23 +3170,6 @@ const SpectrumProviderReal: React.FC<{ children: React.ReactNode }> = memo(
     useEffect(() => {
       persistManualVisualizerPaused(manualVisualizerPaused);
     }, [manualVisualizerPaused]);
-    // Seed the manual-pause latch from the restored persisted state so the
-    // source-activation replay below re-asserts the pause to a backend that
-    // reset its own pause state on reconnect. Also apply the pause to the
-    // local frame gate immediately so a restored pause freezes the stream from
-    // the very first frame instead of depending on a round trip to the
-    // backend (which may already report the source as paused and thus skip the
-    // replay, leaving the frame gate live while the UI shows "Resume").
-    const restoredPauseAppliedRef = useRef<string | null>(null);
-    useEffect(() => {
-      if (!manualVisualizerPaused || !selectedSourceId) return;
-      manualPausedSourceIdsRef.current.add(selectedSourceId);
-      autoPausedSourceIdsRef.current.delete(selectedSourceId);
-      if (restoredPauseAppliedRef.current !== selectedSourceId) {
-        restoredPauseAppliedRef.current = selectedSourceId;
-        wsConnection.sendPauseCommand(true, selectedSourceId);
-      }
-    }, [manualVisualizerPaused, selectedSourceId, wsConnection]);
     const previousDeviceStateRef = useRef<DeviceState | null>(null);
 
     // Track if we've already synced backend connection settings
@@ -3205,7 +3188,6 @@ const SpectrumProviderReal: React.FC<{ children: React.ReactNode }> = memo(
         autoPausedSourceIdsRef.current.clear();
         pendingRoutePauseSourceIdsRef.current.clear();
         pauseReplaySentForSourceIdRef.current = null;
-        restoredPauseAppliedRef.current = null;
       }
       wasConnectedRef.current = isConnected;
     }, [isConnected, reduxDispatch]);

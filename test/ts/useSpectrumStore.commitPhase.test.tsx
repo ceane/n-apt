@@ -42,6 +42,21 @@ const select = (id: string) => {
 };
 
 describe("SpectrumProvider commit boundaries", () => {
+  it("does not transfer a manual pause to the newly selected receiver", () => {
+    const receiver = { ...apt, id: "rtl-sdr", kind: "rtl_sdr", status: "connected" };
+    mockState = { ...mockState, websocket: { ...mockState.websocket, isConnected: true, sources: [apt, receiver] as never } };
+    let pause: ((paused: boolean) => void) | undefined;
+    const Probe = () => { pause = useSpectrumStore().setVisualizerPause; return null; };
+    const tree = () => <MemoryRouter initialEntries={["/settings"]}><SpectrumProvider><Probe /></SpectrumProvider></MemoryRouter>;
+    const view = render(tree());
+    act(() => pause?.(true));
+    mockDispatch.mockClear();
+    select(receiver.id);
+    view.rerender(tree());
+    expect(mockDispatch.mock.calls.map(([action]) => action)).not.toContainEqual(
+      expect.objectContaining({ type: "websocket/setPaused", payload: expect.objectContaining({ sourceId: receiver.id, isPaused: true }) }),
+    );
+  });
   it.each([
     [true, 0, 0, "mock_apt", false],
     [false, 0, 0, "mock_apt", false],
