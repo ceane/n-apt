@@ -144,6 +144,7 @@ import {
 } from "@n-apt/spectrum/utils/waterfallMotion";
 import {
   copyValidWaterfallRow,
+  createEmptyWaterfallSnapshot,
   repackWaterfallBytes,
   resolveWaterfallDisplayRow,
 } from "@n-apt/spectrum/utils/waterfallRows";
@@ -154,6 +155,8 @@ import {
   getInitialHandledWebGpuResetEpoch,
   resetWebGpuStreamTemporalHistory,
   shouldCommitSourcePresentationReset,
+  shouldScheduleSourcePresentationReset,
+  isVisualizerSessionReadyForFrame,
   shouldPreserveRetainedPausedPresentation,
   shouldPreserveWaterfallOnTxStandby,
   shouldRestoreWebGpuStreamState,
@@ -2812,6 +2815,7 @@ const FFTCanvas = memo(
     );
     const restoredWaterfallRef = useRef(false);
     const activeVisualizerSessionKeyRef = useRef(visualizerSessionKey);
+    const restoredVisualizerSessionKeyRef = useRef<string | null>(null);
     const latestVisualizerMachineRef = useRef(visualizerMachine);
     const latestVisualizerSessionKeyRef = useRef(visualizerSessionKey);
     const lastVisualizerAutoPersistAtRef = useRef(0);
@@ -2819,10 +2823,8 @@ const FFTCanvas = memo(
       getInitialHandledWebGpuResetEpoch(webGpuStreamResetEpoch),
     );
 
-    useEffect(() => {
-      latestVisualizerMachineRef.current = visualizerMachine;
-      latestVisualizerSessionKeyRef.current = visualizerSessionKey;
-    }, [visualizerMachine, visualizerSessionKey]);
+    latestVisualizerMachineRef.current = visualizerMachine;
+    latestVisualizerSessionKeyRef.current = visualizerSessionKey;
 
     // Simplified frame management
     const frameBufferRef = useRef<Float32Array[]>([]);
@@ -4200,6 +4202,10 @@ const FFTCanvas = memo(
      */
     const onRenderFrame = useCallback(
       (_runId: number, force = false) => {
+        if (!isVisualizerSessionReadyForFrame(
+          activeVisualizerSessionKeyRef.current,
+          latestVisualizerSessionKeyRef.current,
+        )) return;
         // React dev profiling and WebGPU commits accumulate PerformanceMeasure
         // entries without bound; clear each frame to prevent multi-GB growth.
         if (typeof performance !== "undefined") {
@@ -4297,8 +4303,11 @@ const FFTCanvas = memo(
         } = framePresentation;
         if (
           presentationPolicy?.clearStalePresentation &&
-          (hasStalePresentedSource ||
-            (currentFrame != null && !isCurrentSourceFrame))
+          shouldScheduleSourcePresentationReset({
+            stalePresentation: hasStalePresentedSource ||
+              (currentFrame != null && !isCurrentSourceFrame),
+            targetSessionRestored: restoredVisualizerSessionKeyRef.current === visualizerSessionKey,
+          })
         ) {
           // Mark a deferred reset only. Committing here wiped the FFT to
           // black before Mock Tx standby / Start Tx replacement frames arrived.
@@ -5781,7 +5790,7 @@ const FFTCanvas = memo(
                 const oldSnapshot = waterfallTextureSnapshotRef.current;
                 const oldMeta = waterfallTextureMetaRef.current;
 
-                const newSnapshot = new Uint8Array(textureByteSize);
+                const newSnapshot = createEmptyWaterfallSnapshot(textureByteSize);
                 let newWriteRow = 0;
 
                 if (oldSnapshot && oldMeta) {
@@ -6264,7 +6273,7 @@ const FFTCanvas = memo(
       waterfallOverlayCanvasNode,
     ]);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
       const previousSessionKey = activeVisualizerSessionKeyRef.current;
       if (previousSessionKey === visualizerSessionKey) {
         return;
@@ -6287,9 +6296,12 @@ const FFTCanvas = memo(
       frameBufferRef.current = [];
       resetTemporalAveragingState();
 
-      const restoredFromMachine = restoreVisualizerSessionSnapshot(
-        visualizerMachine?.restore(visualizerSessionKey) ?? null,
-      );
+      const targetSnapshot = visualizerMachine?.restore(visualizerSessionKey) ?? null;
+      const restoredFromMachine = restoreVisualizerSessionSnapshot(targetSnapshot);
+      restoredVisualizerSessionKeyRef.current =
+        targetSnapshot?.waterfallTextureSnapshot || targetSnapshot?.waterfallBuffer
+          ? visualizerSessionKey
+          : null;
       // Defer GPU wipe until a replacement frame commits — including standby
       // handoffs. Immediate clearLocalVisualizerSession flashed black under
       // STANDBY while the one-shot preview was still in flight.
@@ -6343,6 +6355,7 @@ const FFTCanvas = memo(
         : null;
 
       visualizerMachine?.clear(visualizerSessionKey);
+      restoredVisualizerSessionKeyRef.current = null;
       clearLocalVisualizerSession();
 
       if (preserveRetainedPaused) {

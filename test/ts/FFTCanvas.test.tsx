@@ -1711,6 +1711,22 @@ const testWhenClassifierSourceUnavailable = hasEncryptedClassifierSource
     });
   });
 
+  it("saves the leaving source history before handling the next source frame", async () => {
+    const machine = createFFTVisualizerMachine();
+    const history = new Uint8Array([10, 20, 30, 255]);
+    machine.persist("source-a", { waveform: new Float32Array([1,2,3,4]), waterfallTextureSnapshot: history, waterfallTextureMeta: { width: 1, height: 1, writeRow: 0 }, waterfallBuffer: null, waterfallDims: null });
+    const dataRef = { current: { source_id: "source-a", waveform: new Float32Array([1,2,3,4]) } as any };
+    const draw = (source: string) => <TestWrapper><MemoryRouter><SpectrumProvider><ThemeProvider theme={mockTheme}>
+      <FFTCanvas {...defaultProps} dataRef={dataRef} expectedSourceId={source} visualizerSessionKey={source} visualizerMachine={machine} presentationPolicy={{ clearStalePresentation: true, suppressStaleFrames: true, preserveMatchingPresentation: false }} />
+    </ThemeProvider></SpectrumProvider></MemoryRouter></TestWrapper>;
+    const view = render(draw("source-a"));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
+    dataRef.current = { source_id: "source-b", waveform: new Float32Array([4,3,2,1]) };
+    view.rerender(draw("source-b"));
+    expect(machine.restore("source-a")?.waterfallTextureSnapshot).toEqual(history);
+    view.unmount();
+  });
+
   it("keeps a target source's waterfall when its first frame arrives after switching", async () => {
     const machine = createFFTVisualizerMachine();
     const history = new Uint8Array([40, 50, 60, 255]);

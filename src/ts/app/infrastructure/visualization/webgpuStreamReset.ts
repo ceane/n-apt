@@ -45,6 +45,19 @@ export const shouldClearWebGpuForPlaceholder = (
   kind: string | null | undefined,
 ): boolean => kind === "error" || kind === "disconnected";
 
+/** Wait until the departing session has been saved before rendering its successor. */
+export const isVisualizerSessionReadyForFrame = (activeSession: string, selectedSession: string): boolean =>
+  activeSession === selectedSession;
+
+/** A restored target owns its own history even while the old frame is displayed. */
+export const shouldScheduleSourcePresentationReset = ({
+  stalePresentation,
+  targetSessionRestored,
+}: {
+  stalePresentation: boolean;
+  targetSessionRestored: boolean;
+}): boolean => stalePresentation && !targetSessionRestored;
+
 /**
  * Resolves when a deferred source-boundary GPU reset may be committed.
  *

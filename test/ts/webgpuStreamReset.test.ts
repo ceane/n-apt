@@ -5,6 +5,8 @@ import {
   getWebGpuStreamResetKey,
   shouldClearStandbySourcePresentation,
   shouldCommitSourcePresentationReset,
+  shouldScheduleSourcePresentationReset,
+  isVisualizerSessionReadyForFrame,
   shouldPreservePresentationDuringFrameGap,
   shouldRestoreWebGpuStreamState,
   shouldAcceptWebGpuStreamFrame,
@@ -81,6 +83,17 @@ describe("WebGPU stream reset", () => {
     expect(shouldCommitSourcePresentationReset(true, true, false, true)).toBe(
       false,
     );
+  });
+
+  test("waits for the previous session to be saved before processing a new source", () => {
+    expect(isVisualizerSessionReadyForFrame("hackrf:rx", "rtl:rx")).toBe(false);
+    expect(isVisualizerSessionReadyForFrame("rtl:rx", "rtl:rx")).toBe(true);
+  });
+
+  test("does not wipe restored target history when the first target frame arrives", () => {
+    expect(shouldScheduleSourcePresentationReset({ stalePresentation: true, targetSessionRestored: true })).toBe(false);
+    expect(shouldScheduleSourcePresentationReset({ stalePresentation: true, targetSessionRestored: false })).toBe(true);
+    expect(shouldScheduleSourcePresentationReset({ stalePresentation: false, targetSessionRestored: false })).toBe(false);
   });
 
   test("clears stale standby ownership but freezes the selected source frame", () => {
