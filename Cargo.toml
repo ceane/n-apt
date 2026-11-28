@@ -124,6 +124,10 @@ path = "src/rs/bin/live_stream_test.rs"
 required-features = ["native-binaries"]
 
 [[bin]]
+name = "hackrf_manual_control"
+path = "src/rs/bin/hackrf_manual_control.rs"
+
+[[bin]]
 name = "dump_config"
 path = "src/rs/bin/dump_config.rs"
 required-features = ["native-binaries"]
