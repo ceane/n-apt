@@ -38,7 +38,7 @@ import {
 } from "@n-apt/spectrum/hooks/useSpectrumInteraction";
 import { useWebGPULifecycle } from "@n-apt/spectrum/hooks/useWebGPUInit";
 import { useSpectrumWorker } from "@n-apt/spectrum/hooks/useSpectrumWorker";
-import { useSpectrumMath } from "@n-apt/spectrum/hooks/useWasmSimdMath";
+import { useSpectrumMath } from "@n-apt/spectrum/public/useWasmSimdMath";
 import { useAppDispatch, useAppSelector } from "@n-apt/redux";
 import { VISUALIZER_MAX_ZOOM } from "@n-apt/consts/visualizerControls";
 import {
