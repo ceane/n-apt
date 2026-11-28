@@ -1696,7 +1696,7 @@ async fn handle_stream_connection(
               // Tx standby has no acquisition worker of its own. Let the
               // TxWorker consume the same source-owned request so a managed
               // stream receives exactly one preview through the Tx frame bus.
-              shared.mark_paused_frame_requested(&stream.source_id);
+              shared.mark_managed_tx_preview_requested(&stream.source_id);
             }
             let _ = cmd_tx.send(super::types::SdrCommand::RequestNextFrame);
           }

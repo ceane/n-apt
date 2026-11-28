@@ -1300,7 +1300,8 @@ impl WebSocketServer {
               }
               crate::tx::monitor::StandbyPreviewOutcome::NoRequest => {
                 allow_next_paused_frame =
-                  shared_state.paused_frame_request_owner().is_none();
+                  shared_state.paused_frame_request_owner().is_none()
+                    && shared_state.managed_tx_preview_request().is_none();
               }
             }
           }
@@ -1528,7 +1529,9 @@ impl WebSocketServer {
                 allow_next_paused_frame = false;
               }
               Ok(crate::tx::monitor::StandbyPreviewOutcome::NoRequest) => {
-                if shared_state.paused_frame_request_owner().is_some() {
+                if shared_state.paused_frame_request_owner().is_some()
+                  || shared_state.managed_tx_preview_request().is_some()
+                {
                   allow_next_paused_frame = false;
                 }
               }
@@ -1555,6 +1558,8 @@ impl WebSocketServer {
       // applied. Retry it on the next loop once the source acknowledges those
       // options; failed attempts leave the request token armed.
       if !crate::safety::TX_TRANSMITTING.load(Ordering::Relaxed)
+        && (shared_state.managed_tx_preview_request().is_some()
+          || shared_state.paused_frame_request_owner().is_some())
         && matches!(
           tx_worker.try_publish_standby_preview(),
           crate::tx::monitor::StandbyPreviewOutcome::Published

@@ -200,6 +200,9 @@ pub struct SharedState {
   pub paused_frame_request_sequence: AtomicU64,
   /// Source that owns the current paused one-frame request.
   pub paused_frame_request_source_id: Mutex<Option<String>>,
+  /// Managed Tx previews are independent of legacy Rx pause transitions.
+  pub managed_tx_preview_request: Mutex<Option<(String, u64)>>,
+  pub managed_tx_preview_generation: AtomicU64,
   /// Monotonic presentation lifecycle for source-scoped v2 I/Q frames.
   pub stream_epoch: AtomicU64,
   /// Monotonic frame sequence reset whenever `stream_epoch` advances.
@@ -398,6 +401,8 @@ impl SharedState {
       paused_frame_request_epoch: AtomicU64::new(1),
       paused_frame_request_sequence: AtomicU64::new(0),
       paused_frame_request_source_id: Mutex::new(None),
+      managed_tx_preview_request: Mutex::new(None),
+      managed_tx_preview_generation: AtomicU64::new(0),
       stream_epoch: AtomicU64::new(1),
       stream_sequence: AtomicU64::new(0),
       stream_identity_lock: Mutex::new(()),
@@ -693,6 +698,25 @@ impl SharedState {
     *self.paused_frame_request_source_id.lock().unwrap() =
       Some(source_id.to_string());
     self.allow_next_paused_frame.store(true, Ordering::SeqCst);
+  }
+
+  pub fn mark_managed_tx_preview_requested(&self, source_id: &str) {
+    let mut request = self.managed_tx_preview_request.lock().unwrap();
+    let generation = self
+      .managed_tx_preview_generation
+      .fetch_add(1, Ordering::Relaxed);
+    *request = Some((source_id.to_string(), generation));
+  }
+
+  pub fn managed_tx_preview_request(&self) -> Option<(String, u64)> {
+    self.managed_tx_preview_request.lock().unwrap().clone()
+  }
+
+  pub fn clear_managed_tx_preview_request(&self, completed: &(String, u64)) {
+    let mut request = self.managed_tx_preview_request.lock().unwrap();
+    if request.as_ref() == Some(completed) {
+      *request = None;
+    }
   }
 
   /// Return the request floor when a paused request belongs to this source.

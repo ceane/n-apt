@@ -435,7 +435,18 @@ impl TxWorker {
     if tx_is_active {
       return StandbyPreviewOutcome::NoRequest;
     }
-    let legacy_owner = self.shared_state.paused_frame_request_owner();
+    let managed_request = self.shared_state.managed_tx_preview_request();
+    let request_owner = managed_request
+      .as_ref()
+      .map(|request| request.0.clone())
+      .or_else(|| self.shared_state.paused_frame_request_owner());
+    let clear_request = || {
+      if let Some(request) = managed_request.as_ref() {
+        self.shared_state.clear_managed_tx_preview_request(request);
+      } else {
+        self.shared_state.clear_paused_frame_request();
+      }
+    };
     let tx_key = StreamKey::new(
       crate::server::websocket_server::MOCK_TX_SOURCE_ID,
       StreamMode::Tx,
@@ -443,7 +454,7 @@ impl TxWorker {
 
     // Managed subscribers own their preview demand across active-source changes.
     let managed_preview = self.stream_manager.has_ready_mock_tx_preview(&tx_key);
-    if managed_preview || legacy_owner.as_deref() == Some(tx_key.source_id.as_str()) {
+    if managed_preview || request_owner.as_deref() == Some(tx_key.source_id.as_str()) {
       // Start/stop commands can change the shared monitor settings even when
       // the managed options stay the same. Generate the requested geometry
       // from the managed stream's options so the client accepts the preview.
@@ -466,9 +477,7 @@ impl TxWorker {
       );
       return match publish_result {
         Ok(_) => {
-          if legacy_owner.as_deref() == Some(tx_key.source_id.as_str()) {
-            self.shared_state.clear_paused_frame_request();
-          }
+          clear_request();
           StandbyPreviewOutcome::Published
         }
         // Keep the request armed. The websocket loop retries after the stream
@@ -476,15 +485,13 @@ impl TxWorker {
         Err(StreamError::OptionsPending) => StandbyPreviewOutcome::NoRequest,
         Err(error) => {
           log::warn!("Unable to publish Mock Tx standby preview: {error}");
-          if legacy_owner.as_deref() == Some(tx_key.source_id.as_str()) {
-            self.shared_state.clear_paused_frame_request();
-          }
+          clear_request();
           StandbyPreviewOutcome::NoRequest
         }
       };
     }
 
-    let Some(request_owner) = legacy_owner else {
+    let Some(request_owner) = request_owner else {
       return StandbyPreviewOutcome::NoRequest;
     };
 
@@ -520,7 +527,7 @@ impl TxWorker {
     );
     match publish_result {
       Ok(_) => {
-        self.shared_state.clear_paused_frame_request();
+        clear_request();
         StandbyPreviewOutcome::Published
       }
       // Keep the request armed. The websocket loop retries after the stream
@@ -531,7 +538,7 @@ impl TxWorker {
           "Unable to publish {} standby preview: {error}",
           request_owner
         );
-        self.shared_state.clear_paused_frame_request();
+        clear_request();
         StandbyPreviewOutcome::NoRequest
       }
     }
@@ -848,7 +855,10 @@ impl TxWorker {
     // separate managed-stream WebSocket. Keep that request armed while TX is
     // active, then fulfill it as soon as the stop is applied.
     let standby_preview =
-      if !enabled {
+      if !enabled
+        && (self.shared_state.managed_tx_preview_request().is_some()
+          || self.shared_state.paused_frame_request_owner().is_some())
+      {
         self.try_publish_standby_preview()
       } else {
         StandbyPreviewOutcome::NoRequest
@@ -912,7 +922,7 @@ mod tests {
     stream_manager
       .update_options_pending(&key, options.clone())
       .expect("Mock Tx stream options should become pending");
-    shared.mark_paused_frame_requested("mock-tx");
+    shared.mark_managed_tx_preview_requested("mock-tx");
 
     let (broadcast_tx, _) = broadcast::channel(8);
     let worker = TxWorker::new(
@@ -949,7 +959,10 @@ mod tests {
       "a preview is not published while the subscriber's stream options are pending"
     );
     assert_eq!(
-      shared.paused_frame_request_owner().as_deref(),
+      shared
+        .managed_tx_preview_request()
+        .as_ref()
+        .map(|request| request.0.as_str()),
       Some("mock-tx"),
       "the request must remain armed so it can be retried after option acknowledgement"
     );
@@ -1017,7 +1030,10 @@ mod tests {
     let mut subscription = stream_manager
       .subscribe(key.clone(), options)
       .expect("HackRF Tx stream should subscribe");
-    shared.mark_paused_frame_requested(&key.source_id);
+    shared.mark_managed_tx_preview_requested(&key.source_id);
+    // Rx pause can complete on the control socket after the managed Tx
+    // request arrived on the stream socket.
+    shared.set_active_source_pause_state(&key.source_id, true);
     let (broadcast_tx, _) = broadcast::channel(8);
     let worker = TxWorker::new(
       Arc::new(Mutex::new(
