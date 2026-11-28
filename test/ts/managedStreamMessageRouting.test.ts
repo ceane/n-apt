@@ -363,6 +363,63 @@ describe("managed stream message routing", () => {
     );
   });
 
+  it("releases a pending half-duplex Rx subscription before opening its Tx preview", async () => {
+    resetWebSocketMiddlewareState();
+    sockets = [];
+    store = configureStore({
+      reducer: {
+        websocket: websocketSlice,
+        spectrum: spectrumSlice,
+        sourceRouting: (state = { bindings: { "tx-suite:tx": "hackrf-1" } }) =>
+          state,
+        sourceSelection: (state = { selectedSourceId: "hackrf-1" }) => state,
+      },
+      middleware: (getDefaultMiddleware) =>
+        getDefaultMiddleware({ serializableCheck: false }).concat(websocketMiddleware),
+    }) as any;
+    store.dispatch({
+      type: "websocket/connect",
+      payload: { url: "ws://localhost/ws", aesKey: {} as CryptoKey, enabled: true },
+    });
+    sockets[0].readyState = WebSocket.OPEN;
+    sockets[0].onopen?.();
+    const source = {
+      id: "hackrf-1",
+      kind: "hackrf_one",
+      name: "HackRF One",
+      capability: "tx_rx",
+      duplex_mode: "half_duplex",
+      status: "receiving",
+      iq_format: { element_type: "u8", layout: "interleaved_iq", typed_array: "Uint8Array" },
+    };
+    store.dispatch(updateDeviceState({
+      activeSourceId: source.id,
+      sources: [source],
+      sourceStatuses: { [source.id]: "receiving" },
+    } as any));
+    const streamSocket = sockets[1];
+    streamSocket.readyState = WebSocket.OPEN;
+    streamSocket.onopen?.();
+    store.dispatch({ type: "txSuite/requestPreview" });
+
+    await waitFor(() => {
+      const messages = streamSocket.send.mock.calls.map(([message]) =>
+        JSON.parse(message as string),
+      );
+      const rxClose = messages.findIndex(
+        (message) => message.type === "stream_unsubscribe" && message.stream.mode === "rx",
+      );
+      const txOpen = messages.findIndex(
+        (message) => message.type === "stream_subscribe" && message.stream.mode === "tx",
+      );
+      expect(rxClose).toBeGreaterThanOrEqual(0);
+      expect(txOpen).toBeGreaterThan(rxClose);
+      expect(messages.some(
+        (message) => message.type === "stream_request_frame" && message.stream.mode === "tx",
+      )).toBe(true);
+    });
+  });
+
   it("requests a paused frame with the managed subscriber identity", async () => {
     const streamSocket = await openManagedRxStream();
 

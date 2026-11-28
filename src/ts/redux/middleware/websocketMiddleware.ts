@@ -2403,7 +2403,22 @@ const syncManagedStreamSubscriptions = (
           managedRxSubscribePending = false;
           managedRxSubscribePendingSourceId = null;
         }
-        if (!isCurrentManagedRxTarget(getState(), rxSourceId)) {
+        const currentState = getState();
+        const currentTxSourceId = resolveManagedTxSourceId({
+          ...currentState.websocket,
+          sourceRouting: currentState.sourceRouting,
+          sourceSelection: currentState.sourceSelection,
+        });
+        const currentTxSource = (currentState.websocket.sources ?? []).find(
+          (source: SourceInfo) => source.id === currentTxSourceId,
+        );
+        if (
+          !isCurrentManagedRxTarget(currentState, rxSourceId) ||
+          txStreamConflictsWithActiveRx({
+            activeSourceId: rxSourceId,
+            txSource: currentTxSource,
+          })
+        ) {
           subscription.unsubscribe({ immediate: true });
           syncManagedStreamSubscriptions(dispatch, getState);
           return;
@@ -2539,6 +2554,10 @@ const syncManagedStreamSubscriptions = (
   if (
     wantsTx &&
     txSourceId &&
+    !(
+      txSourceConflictsWithActiveRx &&
+      managedRxSubscribePendingSourceId === txSourceId
+    ) &&
     !managedTxSubscription &&
     !managedTxSubscribePending
   ) {
