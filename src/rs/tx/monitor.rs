@@ -16,6 +16,50 @@ use crate::server::websocket_server::{
   active_source_id, broadcast_device_status,
 };
 
+fn tx_recovery_failure_kind(
+  inventory_known: bool,
+  selected_source_id: &str,
+  inventory: &[crate::server::shared_state::HackRfInventoryDevice],
+) -> &'static str {
+  if !inventory_known {
+    return "device_presence_unverified";
+  }
+
+  let selected_serial = selected_source_id
+    .strip_prefix("hackrf_one-")
+    .unwrap_or_default();
+  let selected_device_present = if selected_serial.is_empty() {
+    !inventory.is_empty()
+  } else {
+    inventory.iter().any(|device| {
+      device.serial_number.eq_ignore_ascii_case(selected_serial)
+    })
+  };
+
+  if selected_device_present {
+    "stream_recovery_failed"
+  } else {
+    "device_disconnected"
+  }
+}
+
+fn tx_recovery_failure_message(
+  failure_kind: &str,
+  detail: &str,
+) -> String {
+  match failure_kind {
+    "device_disconnected" => format!(
+      "USB inventory confirms the selected HackRF was absent when TX recovery failed: {detail}"
+    ),
+    "stream_recovery_failed" => format!(
+      "The selected HackRF remained present in USB inventory, but TX stream recovery failed. This does not indicate that underrun protection failed: {detail}"
+    ),
+    _ => format!(
+      "TX stream recovery failed, but the USB inventory could not confirm whether the HackRF disconnected: {detail}"
+    ),
+  }
+}
+
 /// State and settings carried by a transmit-status command.
 #[derive(Debug, Clone)]
 pub struct TxStatusRequest {
@@ -123,6 +167,22 @@ pub(crate) fn spawn_tx_health_monitor(
       }
 
       if let Some(error) = failure {
+        let inventory_known = shared_state
+          .usb_inventory_known
+          .load(Ordering::Acquire);
+        let hackrf_inventory =
+          shared_state.hackrf_inventory.lock().unwrap().clone();
+        let failure_kind = tx_recovery_failure_kind(
+          inventory_known,
+          &active_source,
+          &hackrf_inventory,
+        );
+        let recovery_failure = crate::sdr::TxStreamRecoveryFailure {
+          failure_kind: failure_kind.to_string(),
+          message: tx_recovery_failure_message(failure_kind, &error),
+        };
+        shared_state
+          .set_tx_stream_recovery_failure(Some(recovery_failure));
         let _ = processor.transmit_iq(None);
         crate::safety::TX_TRANSMITTING.store(false, Ordering::Relaxed);
         shared_state.set_device_backend_error(Some(error));
@@ -138,6 +198,36 @@ pub(crate) fn spawn_tx_health_monitor(
 
 #[cfg(test)]
 mod status_tests {
+  use crate::server::shared_state::HackRfInventoryDevice;
+
+  #[test]
+  fn classifies_a_missing_selected_hackrf_as_device_disconnect() {
+    assert_eq!(
+      super::tx_recovery_failure_kind(true, "hackrf_one-ABC123", &[]),
+      "device_disconnected"
+    );
+  }
+
+  #[test]
+  fn distinguishes_a_visible_hackrf_from_an_unverified_usb_inventory() {
+    let inventory = vec![HackRfInventoryDevice {
+      serial_number: "ABC123".to_string(),
+      index: 0,
+    }];
+    assert_eq!(
+      super::tx_recovery_failure_kind(
+        true,
+        "hackrf_one-ABC123",
+        &inventory,
+      ),
+      "stream_recovery_failed"
+    );
+    assert_eq!(
+      super::tx_recovery_failure_kind(false, "hackrf_one-ABC123", &[]),
+      "device_presence_unverified"
+    );
+  }
+
   #[test]
   fn bound_mock_tx_broadcasts_status_when_mock_apt_is_active() {
     assert!(super::should_broadcast_tx_status("mock_apt", true));
@@ -724,6 +814,8 @@ impl TxWorker {
     } else {
       false
     };
+    let recovery_failure_cleared = active_kind == "hackrf_one"
+      && self.shared_state.set_tx_stream_recovery_failure(None);
 
     if transmit_capable {
       crate::safety::TX_TRANSMITTING.store(enabled, Ordering::Relaxed);
@@ -748,7 +840,7 @@ impl TxWorker {
     }
     if status_changed {
       broadcast_device_status(&self.shared_state, &self.broadcast_tx);
-    } else if guard_status_changed {
+    } else if guard_status_changed || recovery_failure_cleared {
       broadcast_device_status(&self.shared_state, &self.broadcast_tx);
     }
 

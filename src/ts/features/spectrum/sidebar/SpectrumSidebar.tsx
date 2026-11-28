@@ -2309,6 +2309,7 @@ export const SpectrumSidebar: React.FC<SpectrumSidebarProps> = ({
     [dispatch],
   );
 
+  const sourceTransports = useAppSelector((state) => state.websocket.sourceTransportByMode);
   const sourceDevices = useMemo(() => {
     const mappedSources = sourcesToUse.map((source) => {
       const isTransmitting = source.status === "transmitting";
@@ -2383,12 +2384,17 @@ export const SpectrumSidebar: React.FC<SpectrumSidebarProps> = ({
         active_duplex_mode: source.active_duplex_mode,
         active_duplex_modes: source.active_duplex_modes,
         tx_underrun_guard: source.tx_underrun_guard,
+        tx_stream_recovery: source.tx_stream_recovery,
         summary: source.serial_number
           ? `SN ${source.serial_number}`
           : source.manufacturer
             ? source.manufacturer
             : undefined,
         status: {
+          failed: [sourceTransports?.rx, sourceTransports?.tx].some(
+            (transport) =>
+              transport?.sourceId === source.id && transport.phase === "failed",
+          ),
           color: isTransmitting
             ? "#19d9ff"
             : isTxPreviewing
@@ -2429,6 +2435,7 @@ export const SpectrumSidebar: React.FC<SpectrumSidebarProps> = ({
     handleToggleTransmitMode,
     restartPendingSourceIds,
     sourcesToUse,
+    sourceTransports,
     selectedSourceId,
     liveIsPaused,
     toggleLiveVisualizerPause,

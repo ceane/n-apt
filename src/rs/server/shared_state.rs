@@ -243,6 +243,9 @@ pub struct SharedState {
   /// TX underrun guard state for the currently active HackRF source.
   pub tx_underrun_guard_status:
     Mutex<Option<crate::sdr::TxUnderrunGuardStatus>>,
+  /// Latest HackRF TX stream/recovery failure, independent of guard status.
+  pub tx_stream_recovery_failure:
+    Mutex<Option<crate::sdr::TxStreamRecoveryFailure>>,
   /// Current device profile/capabilities for frontend feature gating
   pub device_profile: Mutex<DeviceProfile>,
   /// Source requested by a client while the active processor is still on the
@@ -413,6 +416,7 @@ impl SharedState {
       device_product: Mutex::new(String::new()),
       device_backend_error: Mutex::new(None),
       tx_underrun_guard_status: Mutex::new(None),
+      tx_stream_recovery_failure: Mutex::new(None),
       device_profile: Mutex::new(DeviceProfile {
         kind: "mock_apt".to_string(),
         is_rtl_sdr: false,
@@ -834,6 +838,18 @@ impl SharedState {
       return false;
     }
     *current = status;
+    true
+  }
+
+  pub fn set_tx_stream_recovery_failure(
+    &self,
+    failure: Option<crate::sdr::TxStreamRecoveryFailure>,
+  ) -> bool {
+    let mut current = self.tx_stream_recovery_failure.lock().unwrap();
+    if *current == failure {
+      return false;
+    }
+    *current = failure;
     true
   }
 

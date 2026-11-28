@@ -44,6 +44,15 @@ pub struct TxUnderrunGuardStatus {
   pub message: Option<String>,
 }
 
+/// A failure of the physical HackRF TX stream or its bounded recovery path.
+/// Kept separate from underrun-guard capability/configuration status so a
+/// dropped USB device is never mislabeled as a protection failure.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TxStreamRecoveryFailure {
+  pub failure_kind: String,
+  pub message: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct TxStreamHealth {
   pub recovery_needed: bool,

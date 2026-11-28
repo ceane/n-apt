@@ -613,8 +613,9 @@ impl HackRfDevice {
 
   fn mark_tx_recovery_failed(&mut self, message: String) {
     self.stop_transmitting();
-    self.tx_guard_status.state = "recovery_failed".to_string();
-    self.tx_guard_status.message = Some(message.clone());
+    // Stream recovery and underrun-guard capability are independent. Keep
+    // the guard's state intact; the TX health monitor publishes recovery
+    // failures through its dedicated status field.
     self.last_error = Some(message);
   }
 
@@ -1181,6 +1182,45 @@ mod tests {
   fn tx_underrun_limit_is_100ms_of_interleaved_iq_bytes() {
     assert_eq!(tx_underrun_limit_bytes(2_000_000), 400_000);
     assert_eq!(tx_underrun_limit_bytes(20_000_000), 4_000_000);
+  }
+
+  #[test]
+  fn stream_recovery_failure_does_not_relabel_the_underrun_guard() {
+    let (_tx, rx) = bounded::<Vec<u8>>(HACKRF_RX_QUEUE_DEPTH);
+    let mut guard = initial_tx_guard_status(None);
+    guard.state = "active".to_string();
+    guard.message = None;
+    let mut device = HackRfDevice {
+      dev: ptr::null_mut(),
+      rx_queue: rx,
+      rx_context: None,
+      tx_context: None,
+      tx_started: false,
+      last_error: None,
+      sample_rate: HACKRF_MIN_SAMPLE_RATE,
+      center_frequency: 0,
+      requested_center_frequency: 0,
+      iq_buffer: Vec::new(),
+      audio_tap: AudioIqTap::new(),
+      streaming_started: false,
+      serial_number: String::new(),
+      tx_guard_status: guard,
+      tx_started_at: None,
+      last_tx_diagnostic_at: None,
+      last_m0_count: None,
+      last_callback_failures: 0,
+      tx_recovery_attempted: false,
+      lna_gain: 0,
+      vga_gain: 0,
+      amp_enabled: false,
+      native_session_active: false,
+    };
+
+    device.mark_tx_recovery_failed("USB stream stopped".to_string());
+
+    assert_eq!(device.tx_guard_status.state, "available");
+    assert_eq!(device.tx_guard_status.message, None);
+    assert_eq!(device.last_error.as_deref(), Some("USB stream stopped"));
   }
 
   #[test]

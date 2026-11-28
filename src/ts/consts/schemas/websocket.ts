@@ -454,6 +454,10 @@ export interface SourceInfo {
     longest_shortfall_bytes?: number;
     message?: string;
   } | null;
+  tx_stream_recovery?: {
+    failure_kind: string;
+    message: string;
+  } | null;
   iq_format?: IqFormat;
   /** Generic source capability envelope. */
   capabilities?: SourceCapabilities;

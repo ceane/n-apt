@@ -138,6 +138,13 @@ export const DeviceProfileSchema = z.object({
     })
     .nullable()
     .optional(),
+  tx_stream_recovery: z
+    .object({
+      failure_kind: z.string(),
+      message: z.string(),
+    })
+    .nullable()
+    .optional(),
   iq_format: z
     .object({
       element_type: z.literal("u8"),
