@@ -29,7 +29,7 @@ import {
 import { useSpectrumStore } from "@n-apt/spectrum/hooks/useSpectrumStore";
 import { getLiveFrameRefForSource } from "@n-apt/app/infrastructure/visualization/frameRuntime";
 import { buildSdrLimitMarkers } from "@n-apt/math/sdrLimitMarkers";
-import { getSourceViewStorageKeyForSource } from "@n-apt/spectrum/public/sourcePersistence";
+import { getVisualizerSessionKey } from "@n-apt/spectrum/public/sourcePersistence";
 import { isMockTxSource } from "@n-apt/app/infrastructure/services/deviceCapabilities";
 import { getSettingsDefaults } from "@n-apt/settings/public/settingsDefaults";
 import { getVisualizerDefaultDbLimits } from "@n-apt/consts/visualizerControls";
@@ -817,7 +817,7 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
       // the renderer resets its own transient GPU state at this boundary.
       if (transition.advanceResetEpoch) {
         fftVisualizerMachine?.discardNextPersist?.(
-          getSourceViewStorageKeyForSource(streamingSource),
+          getVisualizerSessionKey(streamingSource, selectedStreamMode),
         );
       }
     }
@@ -832,6 +832,7 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
     activeSourceId,
     streamingSource,
     streamingSourceId,
+    selectedStreamMode,
     selectedSourceId,
   ]);
   const isSelectedMockTxTransmitting =
@@ -967,8 +968,8 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
     epoch: webGpuStreamResetEpoch,
   });
   const visualizerSessionKey = useMemo(
-    () => getSourceViewStorageKeyForSource(selectedSource ?? streamingSource),
-    [selectedSource, streamingSource],
+    () => getVisualizerSessionKey(selectedSource ?? streamingSource, selectedStreamMode),
+    [selectedSource, streamingSource, selectedStreamMode],
   );
   const fftDeviceProfile =
     selectedSourceDerived.deviceProfile ??

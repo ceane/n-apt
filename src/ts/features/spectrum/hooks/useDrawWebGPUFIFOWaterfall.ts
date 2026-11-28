@@ -198,6 +198,8 @@ export interface WebGPUFIFOWaterfallOptions {
   fftSize?: number;
   sampleRate?: number;
   centerFrequencyHz?: number;
+  /** Called after a frame has actually been submitted to the GPU. */
+  onRendered?: () => void;
   /** Called after async GPU setup so the latest frame can be drawn. */
   onReady?: () => void;
   /** Called after async setup fails so the caller can select its fallback. */
@@ -760,6 +762,7 @@ export function useDrawWebGPUFIFOWaterfall() {
         browserPipelineMetrics.finishTiming("renderSubmit", renderSubmitStartedAt);
 
         lastErrorRef.current = null;
+        options.onRendered?.();
         return true;
       } catch (error) {
         lastErrorRef.current =

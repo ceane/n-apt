@@ -70,6 +70,60 @@ describe("copySpectrumIntoWaterfallRow", () => {
 });
 
 describe("async waterfall initialization", () => {
+  it("acknowledges a restored history only after GPU submission", async () => {
+    const fixture = makeGpuFixture();
+    const onRendered = jest.fn();
+    const pass = {
+      setPipeline: jest.fn(),
+      setBindGroup: jest.fn(),
+      draw: jest.fn(),
+      end: jest.fn(),
+    };
+    Object.assign(fixture.pipeline, {
+      getBindGroupLayout: jest.fn(() => ({})),
+    });
+    Object.assign(fixture.context, {
+      getCurrentTexture: () => ({ createView: () => ({}) }),
+    });
+    Object.assign(fixture.device, {
+      createBindGroup: jest.fn(() => ({})),
+      createCommandEncoder: jest.fn(() => ({
+        beginRenderPass: () => pass,
+        finish: () => ({}),
+      })),
+    });
+    Object.assign(fixture.device.queue, {
+      writeBuffer: jest.fn(),
+      submit: jest.fn(),
+    });
+    Object.assign(globalThis.GPUTextureUsage, {
+      COPY_SRC: 4,
+      RENDER_ATTACHMENT: 8,
+    });
+    const { result, unmount } = renderHook(() => useDrawWebGPUFIFOWaterfall());
+    const options = {
+      ...drawOptions(fixture, jest.fn()),
+      onRendered,
+      restoreTexture: {
+        data: new Uint8Array(4096 * 360 * 4),
+        width: 4096,
+        height: 360,
+        writeRow: 0,
+      },
+    };
+    act(() => result.current.drawWebGPUFIFOWaterfall(options));
+    expect(onRendered).not.toHaveBeenCalled();
+    await act(async () => {
+      fixture.pipelineTask.resolve(fixture.pipeline);
+      await fixture.pipelineTask.promise;
+    });
+    expect(onRendered).not.toHaveBeenCalled();
+    act(() => result.current.drawWebGPUFIFOWaterfall(options));
+    expect(fixture.device.queue.submit).toHaveBeenCalled();
+    expect(onRendered).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
   it("shares pending async pipeline setup and requests a redraw when ready", async () => {
     const fixture = makeGpuFixture();
     const onReady = jest.fn();

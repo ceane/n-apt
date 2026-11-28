@@ -37,6 +37,12 @@ export const getSourceViewStorageKeyForSource = (
   return getSourceViewStorageKey(getSourceStorageIdentity(source));
 };
 
+/** Separate live waterfall history for each device and receive/transmit mode. */
+export const getVisualizerSessionKey = (
+  source: Pick<SourceInfo, "id" | "serial_number" | "stream_key"> | null | undefined,
+  mode: "rx" | "tx",
+): string => `${getSourceViewStorageKeyForSource(source)}:${mode}`;
+
 export const getSourceSelectionStorageKey = (): string => {
   return SOURCE_SELECTION_STORAGE_KEY;
 };

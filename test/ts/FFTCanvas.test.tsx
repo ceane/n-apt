@@ -1711,6 +1711,100 @@ const testWhenClassifierSourceUnavailable = hasEncryptedClassifierSource
     });
   });
 
+  it("keeps a target source's waterfall when its first frame arrives after switching", async () => {
+    const machine = createFFTVisualizerMachine();
+    const history = new Uint8Array([40, 50, 60, 255]);
+    const snapshot = {
+      waveform: new Float32Array([1, 2, 3, 4]),
+      waterfallTextureSnapshot: history,
+      waterfallTextureMeta: { width: 1, height: 1, writeRow: 0 },
+      waterfallBuffer: new Uint8ClampedArray(history),
+      waterfallDims: { width: 1, height: 1 },
+    };
+    machine.persist("source-b", snapshot);
+    const dataRef = {
+      current: {
+        source_id: "source-a",
+        waveform: new Float32Array([1, 2, 3, 4]),
+      } as any,
+    };
+    const draw = (source: string) => (
+      <TestWrapper>
+        <MemoryRouter>
+          <SpectrumProvider>
+            <ThemeProvider theme={mockTheme}>
+              <FFTCanvas
+                {...defaultProps}
+                dataRef={dataRef}
+                expectedSourceId={source}
+                visualizerSessionKey={source}
+                visualizerMachine={machine}
+                presentationPolicy={{
+                  clearStalePresentation: true,
+                  suppressStaleFrames: true,
+                  preserveMatchingPresentation: false,
+                }}
+              />
+            </ThemeProvider>
+          </SpectrumProvider>
+        </MemoryRouter>
+      </TestWrapper>
+    );
+    drawSpectrumMock.mockClear();
+    const view = render(draw("source-a"));
+    await waitFor(() => expect(drawSpectrumMock).toHaveBeenCalled());
+    view.rerender(draw("source-b"));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    dataRef.current = {
+      source_id: "source-b",
+      waveform: new Float32Array([4, 3, 2, 1]),
+    };
+    drawSpectrumMock.mockClear();
+    view.rerender(draw("source-b"));
+    await waitFor(() => expect(drawSpectrumMock).toHaveBeenCalled());
+    view.unmount();
+    expect(machine.restore("source-b")?.waterfallTextureSnapshot).toEqual(
+      history,
+    );
+  });
+
+  it("restores another device's history after a prior reconnect", async () => {
+    const machine = createFFTVisualizerMachine();
+    const history = new Uint8Array([7, 8, 9, 255]);
+    machine.persist("source-b", {
+      waveform: null,
+      waterfallTextureSnapshot: history,
+      waterfallTextureMeta: { width: 1, height: 1, writeRow: 0 },
+      waterfallBuffer: null,
+      waterfallDims: null,
+    });
+    const draw = (source: string) => (
+      <TestWrapper>
+        <MemoryRouter>
+          <SpectrumProvider>
+            <ThemeProvider theme={mockTheme}>
+              <FFTCanvas
+                {...defaultProps}
+                isPaused
+                visualizerSessionKey={source}
+                visualizerMachine={machine}
+                webGpuStreamResetEpoch={1}
+              />
+            </ThemeProvider>
+          </SpectrumProvider>
+        </MemoryRouter>
+      </TestWrapper>
+    );
+    const view = render(draw("source-a"));
+    view.rerender(draw("source-b"));
+    view.unmount();
+    expect(machine.restore("source-b")?.waterfallTextureSnapshot).toEqual(
+      history,
+    );
+  });
+
   it("clears the persisted session when waterfall reset is requested", async () => {
     const machine = createFFTVisualizerMachine();
     const onResetWaterfallCleared = jest.fn();

@@ -4128,15 +4128,17 @@ const FFTCanvas = memo(
 
     const commitPendingSourcePresentationReset = useCallback(() => {
       pendingSourcePresentationResetRef.current = false;
-      cleanupWebGPUFIFOWaterfall();
-      waterfallBufferRef.current = null;
+      // A target session may already have queued its own history for upload.
+      // Discard old GPU resources without discarding that target history.
+      if (!pendingWaterfallRestoreRef.current) {
+        cleanupWebGPUFIFOWaterfall();
+        waterfallBufferRef.current = null;
+        waterfallTextureSnapshotRef.current = null;
+        waterfallTextureMetaRef.current = null;
+      }
       waterfallCappedBufferRef.current = null;
-      waterfallTextureSnapshotRef.current = null;
-      waterfallTextureMetaRef.current = null;
       lastWaterfallRowRef.current = null;
       pausedWaterfallRowRef.current = null;
-      pendingWaterfallRestoreRef.current = null;
-      restoredWaterfallRef.current = false;
       renderWaveformRef.current = null;
       waveformFloatRef.current = null;
       fullChannelWaveformRef.current = null;
@@ -5873,11 +5875,6 @@ const FFTCanvas = memo(
                 const nextWriteRow = row + 1;
                 meta.writeRow =
                   nextWriteRow === waterfallDims.height ? 0 : nextWriteRow;
-                if (pendingWaterfallRestoreRef.current) {
-                  pendingWaterfallRestoreRef.current = null;
-                  restoredWaterfallRef.current = false;
-                }
-
                 const now = performance.now();
                 if (
                   visualizerMachine &&
@@ -5914,6 +5911,17 @@ const FFTCanvas = memo(
                 driftAmount: 0,
                 freeze: !shouldUpdateWaterfallRow,
                 restoreTexture,
+                onReady: () => forceRenderRef.current?.(),
+                onRendered: restoreTexture
+                  ? () => {
+                      if (
+                        pendingWaterfallRestoreRef.current === restoreTexture
+                      ) {
+                        pendingWaterfallRestoreRef.current = null;
+                        restoredWaterfallRef.current = false;
+                      }
+                    }
+                  : undefined,
                 wfSmooth: wfSmoothEnabledRef.current,
                 historyZoom,
                 historyPan,
@@ -5921,9 +5929,6 @@ const FFTCanvas = memo(
                 colormapName: waterfallThemeRef.current,
                 backgroundColor: waterfallBackgroundColorRef.current,
               });
-              if (restoreTexture) {
-                restoredWaterfallRef.current = true;
-              }
             } else if (isPaused) {
               const restore = pendingWaterfallRestoreRef.current ?? undefined;
               const FIXED_WATERFALL_BINS = 4096;
@@ -5960,6 +5965,14 @@ const FFTCanvas = memo(
                   driftAmount: 0,
                   freeze: true,
                   restoreTexture: restore,
+                  onReady: () => forceRenderRef.current?.(),
+                  onRendered: restore
+                    ? () => {
+                        if (pendingWaterfallRestoreRef.current === restore) {
+                          restoredWaterfallRef.current = true;
+                        }
+                      }
+                    : undefined,
                   colormap: colormapRef.current,
                   colormapName: waterfallThemeRef.current,
                   backgroundColor: waterfallBackgroundColorRef.current,
@@ -6274,21 +6287,23 @@ const FFTCanvas = memo(
       frameBufferRef.current = [];
       resetTemporalAveragingState();
 
-      const restoredFromMachine = canRestoreVisualizerSession
-        ? restoreVisualizerSessionSnapshot(
-            visualizerMachine?.restore(visualizerSessionKey) ?? null,
-          )
-        : false;
+      const restoredFromMachine = restoreVisualizerSessionSnapshot(
+        visualizerMachine?.restore(visualizerSessionKey) ?? null,
+      );
       // Defer GPU wipe until a replacement frame commits — including standby
       // handoffs. Immediate clearLocalVisualizerSession flashed black under
       // STANDBY while the one-shot preview was still in flight.
+      if (!restoredFromMachine) {
+        // Any pending upload still belongs to the source we just left.
+        pendingWaterfallRestoreRef.current = null;
+        restoredWaterfallRef.current = false;
+      }
       pendingSourcePresentationResetRef.current = !restoredFromMachine;
       if (restoredFromMachine) {
         forceRenderRef.current?.();
       }
     }, [
       buildVisualizerSessionSnapshot,
-      canRestoreVisualizerSession,
       clearLocalVisualizerSession,
       isStandby,
       resetTemporalAveragingState,
