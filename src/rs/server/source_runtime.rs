@@ -270,11 +270,22 @@ impl SourceRuntimeManager {
     };
     let initial_options_for_runtime = initial_options.clone();
     let initialized = tokio::task::spawn_blocking(move || {
+      let configure_before_reader = processor.device_type() == "RTL-SDR";
+      let apply_initial_options = |processor: &mut SdrProcessor| {
+        apply_rx_options(processor, &initial_options)
+          .map_err(|error| SourceRuntimeError::Startup(error.to_string()))
+      };
+      if configure_before_reader {
+        // Apply tuner controls before USB acquisition can queue samples
+        // that the initial settings would immediately discard.
+        apply_initial_options(&mut processor)?;
+      }
       processor
         .initialize()
         .map_err(|error| SourceRuntimeError::Startup(error.to_string()))?;
-      apply_rx_options(&mut processor, &initial_options)
-        .map_err(|error| SourceRuntimeError::Startup(error.to_string()))?;
+      if !configure_before_reader {
+        apply_initial_options(&mut processor)?;
+      }
       Ok::<_, SourceRuntimeError>(Arc::new(Mutex::new(processor)))
     })
     .await

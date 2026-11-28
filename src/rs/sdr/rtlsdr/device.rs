@@ -1309,9 +1309,10 @@ impl SdrDevice for RtlSdrDevice {
   }
 
   fn flush_read_queue(&mut self) {
-    // Drain the crossbeam async queue (discard all buffered USB chunks)
+    // Discard the current backlog without chasing a producer that can
+    // refill the queue while the control thread is draining it.
     if let Some(rx) = &self.rx_queue {
-      while rx.try_recv().is_ok() {}
+      for _ in rx.try_iter().take(rx.len()) {}
     }
     // Clear the software overflow accumulator
     self.reset_receive_correction_state();
