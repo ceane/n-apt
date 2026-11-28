@@ -1035,7 +1035,9 @@ const processBatchedData = (dispatch: Dispatch, getState: () => any) => {
         frame.is_fresh !== false
       ) {
         watchdog.lastProgress = performance.now();
-        const hadFailed = watchdog.attempts === 2;
+        const transport = getState().websocket.sourceTransportByMode?.rx;
+        const hadFailed =
+          transport?.sourceId === sourceId && transport.phase === "failed";
         watchdog.attempts = 0;
         if (hadFailed) {
           publishSourceTransport(dispatch, getState, sourceId, "rx", "ready");
@@ -1975,6 +1977,11 @@ const handleManagedStreamEvent = (
     );
   } else if (event.type === "stream_error") {
     dispatch(setOperationalError(event.message));
+    if (event.code === "rx_read" || event.code === "startup") {
+      publishSourceTransport(
+        dispatch, getState, sourceId, mode, "failed", event.message, true,
+      );
+    }
   } else if (event.type === "stream_opened" || event.type === "stream_state") {
     const phase =
       event.state === "unavailable"

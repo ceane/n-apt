@@ -78,6 +78,27 @@ describe("SourceInput", () => {
           devices={[
             {
               ...props.devices[0],
+              status: { label: "connected" },
+            },
+          ]}
+        />
+      </TestWrapper>,
+    );
+
+    expect(
+      screen.queryByText(/TX underrun protection unavailable/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/TX stream recovery failed/),
+    ).not.toBeInTheDocument();
+
+    rerender(
+      <TestWrapper>
+        <SourceInput
+          {...props}
+          devices={[
+            {
+              ...props.devices[0],
               status: { label: "transmitting" },
             },
           ]}

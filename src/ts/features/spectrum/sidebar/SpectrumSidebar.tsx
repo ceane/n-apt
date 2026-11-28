@@ -2313,7 +2313,13 @@ export const SpectrumSidebar: React.FC<SpectrumSidebarProps> = ({
   const sourceDevices = useMemo(() => {
     const mappedSources = sourcesToUse.map((source) => {
       const isTransmitting = source.status === "transmitting";
-      const isTxPreviewing = source.id === txPreviewSourceId;
+      const isTxPreviewing =
+        source.id === txPreviewSourceId &&
+        resolveSourceModeManagement({
+          source,
+          txBindingSourceId: txSuiteSourceId,
+          txPreviewSourceId,
+        }).isTxMode;
       const isStreaming =
         source.status === "receiving" || source.status === "streaming";
       const isPaused =

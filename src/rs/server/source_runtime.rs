@@ -813,6 +813,7 @@ async fn run_runtime(
   mut applied_options: RxStreamOptions,
   inner: Arc<Mutex<RuntimeManagerInner>>,
 ) {
+  let mut consecutive_read_errors = 0u32;
   let mut last_seen_revision = 0u64;
   let mut pending_retune_started_at = None;
   let frame_interval = Duration::from_secs_f64(
@@ -896,10 +897,16 @@ async fn run_runtime(
           continue;
         }
         let processor = Arc::clone(&processor);
+        let restart_reader = consecutive_read_errors == 1;
         let frame = tokio::task::spawn_blocking(move || {
-          let mut processor = processor.lock().ok()?;
-          processor.read_iq_frame_with_noise(false).ok()?;
-          Some((
+          let mut processor = processor.lock().map_err(|_| {
+            anyhow::anyhow!("source processor lock was poisoned")
+          })?;
+          if restart_reader && processor.device_type() == "RTL-SDR" {
+            processor.initialize()?;
+          }
+          processor.read_iq_frame_with_noise(false)?;
+          Ok::<_, anyhow::Error>((
             processor.displayed_center_frequency(),
             processor.get_sample_rate(),
             Arc::new(processor.frame.last_frame_raw_iq.clone()),
@@ -908,14 +915,26 @@ async fn run_runtime(
             }),
             processor.frame.last_frame_spectrum_ppm_correction,
           ))
-        }).await.ok().flatten();
-        if let Some((
+        }).await.map_err(anyhow::Error::from).and_then(|result| result);
+        let (
           center_frequency,
           sample_rate,
           iq_data,
           spectrum_iq_data,
           spectrum_ppm_correction,
-        )) = frame
+        ) = match frame {
+          Ok(frame) => {
+            consecutive_read_errors = 0;
+            frame
+          }
+          Err(error) => {
+            consecutive_read_errors = consecutive_read_errors.saturating_add(1);
+            if consecutive_read_errors == 2 {
+              let _ = stream_manager.publish_error(&key, "rx_read", error.to_string());
+            }
+            continue;
+          }
+        };
         {
           let published = stream_manager.publish_iq_frame_with_spectrum_correction(
             &key,

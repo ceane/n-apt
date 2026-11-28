@@ -705,7 +705,13 @@ export const SourceInput: React.FC<SourceInputProps> = ({
     }).isTxMode;
   const isDeviceInTxMode = (device: (typeof sourceDevices)[number]) => {
     const statusLabel = getStatusLabel(device.status).toLowerCase();
-    if (statusLabel === "receiving" || statusLabel === "paused") return false;
+    if (
+      isRxActiveStatus(device) ||
+      statusLabel === "paused" ||
+      device.active_duplex_mode?.toLowerCase() === "rx"
+    ) {
+      return false;
+    }
     return isTxModeDevice(device);
   };
   const isTransmittingDevice = (device: (typeof sourceDevices)[number]) =>

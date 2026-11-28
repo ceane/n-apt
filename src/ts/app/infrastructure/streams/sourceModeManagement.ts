@@ -220,11 +220,23 @@ export const resolveSourceModeManagement = ({
       resolvedSource.id === txPreviewSourceId);
   const isTxStatus = status === "standby" || status === "transmitting";
   const isTransmitting = status === "transmitting";
+  const isTxPreviewSelected =
+    !!resolvedSource.id && resolvedSource.id === txPreviewSourceId;
+  const backendConfirmsRx =
+    explicitActiveMode === "rx" ||
+    (!isTransmitting &&
+      !(duplexMode === "duplex" && explicitActiveMode === "rx_tx") &&
+      (status === "receiving" ||
+        status === "streaming" ||
+        (status === "paused" && !isTxPreviewSelected)));
   const viewMode: SourceViewMode =
     isTxOnlySource(resolvedSource) ||
-    isBoundToTx ||
-    (status !== "receiving" && status !== "paused" && explicitActiveMode === "tx") ||
-    isTxStatus
+    (!backendConfirmsRx &&
+      (isBoundToTx ||
+        (status !== "receiving" &&
+          status !== "paused" &&
+          explicitActiveMode === "tx") ||
+        isTxStatus))
       ? "tx"
       : "rx";
 

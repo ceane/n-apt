@@ -178,6 +178,25 @@ describe("sourceModeManagement", () => {
     });
   });
 
+  it("lets a fresh Rx status override stale Tx bindings and preview state", () => {
+    expect(
+      resolveSourceModeManagement({
+        source: {
+          id: "hackrf-1",
+          capability: "tx_rx",
+          duplex_mode: "half_duplex",
+          status: "receiving",
+        },
+        txBindingSourceId: "hackrf-1",
+        txPreviewSourceId: "hackrf-1",
+      }),
+    ).toMatchObject({
+      viewMode: "rx",
+      isRxMode: true,
+      isTxMode: false,
+    });
+  });
+
   it("normalizes plural active duplex modes into rx_tx", () => {
     expect(
       resolveSourceModeManagement({
