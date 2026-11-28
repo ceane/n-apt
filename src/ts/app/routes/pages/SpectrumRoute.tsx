@@ -3249,7 +3249,7 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
                 placeholderErrorReason={livePlaceholderErrorReason}
                 presentationPolicy={presentedLiveSourceLifecycle.presentation}
                 loadingPlaceholderDelayMs={
-                  isSourceHandoffOverlayPending ? 1_000 : 160
+                  isSourceHandoffOverlayPending ? 2_000 : 160
                 }
                 onRenderableFrameChange={handleRenderableLiveFrameChange}
                 isStandby={isStandbyPresentationActive}

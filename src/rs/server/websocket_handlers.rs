@@ -933,22 +933,16 @@ fn stream_control_scopes(mode: StreamMode) -> serde_json::Value {
 }
 
 fn stream_source_capabilities(
-  shared: &SharedState,
-  source_id: &str,
-) -> Option<SourceStreamCapabilities> {
-  let snapshot = build_source_info_snapshot(shared);
-  let source = snapshot["sources"]
-    .as_array()?
-    .iter()
-    .find(|source| source["id"].as_str() == Some(source_id))?;
+  source: &serde_json::Value,
+) -> SourceStreamCapabilities {
   let capability = source["capability"].as_str().unwrap_or("rx");
   let duplex_mode = source["duplex_mode"].as_str().unwrap_or("");
-  Some(SourceStreamCapabilities {
+  SourceStreamCapabilities {
     can_receive: matches!(capability, "rx" | "tx_rx" | "mock"),
     can_transmit: matches!(capability, "tx" | "tx_rx"),
     full_duplex: duplex_mode.eq_ignore_ascii_case("full_duplex")
       || duplex_mode.eq_ignore_ascii_case("full-duplex"),
-  })
+  }
 }
 
 #[cfg(test)]
@@ -1290,7 +1284,10 @@ async fn handle_stream_connection(
               let _ = sender.send(Message::Text(error.to_string().into())).await;
               continue;
             }
-            let Some(capabilities) = stream_source_capabilities(&shared, &stream.source_id) else {
+            let source_snapshot = build_source_info_snapshot(&shared);
+            let Some(source) = source_snapshot["sources"].as_array().and_then(|sources| {
+              sources.iter().find(|source| source["id"].as_str() == Some(stream.source_id.as_str()))
+            }) else {
               let error = stream_error_json(&subscription_id, &stream, "capability", "unknown source");
               let _ = sender.send(Message::Text(error.to_string().into())).await;
               continue;
@@ -1300,8 +1297,10 @@ async fn handle_stream_connection(
               let _ = sender.send(Message::Text(error.to_string().into())).await;
               continue;
             }
+            let source_is_active =
+              source_snapshot["active_source"].as_str() == Some(stream.source_id.as_str());
             let effective_subscribe_options =
-              if active_source_id(&shared) == stream.source_id {
+              if source_is_active {
                 resolve_authoritative_subscribe_options(
                   &shared,
                   &stream.source_id,
@@ -1313,18 +1312,9 @@ async fn handle_stream_connection(
                 // source to the wrong hardware settings.
                 options
               };
+            let capabilities = stream_source_capabilities(source);
             manager.register_source(stream.source_id.clone(), capabilities);
-            let source_snapshot = build_source_info_snapshot(&shared);
-            let source_status = source_snapshot["sources"]
-              .as_array()
-              .and_then(|sources| {
-                sources
-                  .iter()
-                  .find(|source| source["id"].as_str() == Some(stream.source_id.as_str()))
-              })
-              .and_then(|source| source["status"].as_str())
-              .unwrap_or("disconnected");
-            let source_is_active = active_source_id(&shared) == stream.source_id;
+            let source_status = source["status"].as_str().unwrap_or("disconnected");
             let logical_mock_tx = stream.source_id == MOCK_TX_SOURCE_ID;
             let stream_state = match source_status {
               "connected" | "receiving" | "streaming" | "transmitting"

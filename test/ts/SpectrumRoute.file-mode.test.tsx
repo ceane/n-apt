@@ -642,7 +642,7 @@ describe("SpectrumRoute file mode", () => {
     expect(mockTxDataRef.current).toBeNull();
     expect(dataRef.current).toBe(liveFrame);
     expect(handoffProps.expectedSourceId).toBe("mock-tx");
-    expect(handoffProps.loadingPlaceholderDelayMs).toBe(1_000);
+    expect(handoffProps.loadingPlaceholderDelayMs).toBe(2_000);
 
     const switchedValue = {
       ...mockValue,
