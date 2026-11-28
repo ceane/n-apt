@@ -3248,9 +3248,6 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
                 placeholderState={livePlaceholderState}
                 placeholderErrorReason={livePlaceholderErrorReason}
                 presentationPolicy={presentedLiveSourceLifecycle.presentation}
-                loadingPlaceholderDelayMs={
-                  isSourceHandoffOverlayPending ? 2_000 : 160
-                }
                 onRenderableFrameChange={handleRenderableLiveFrameChange}
                 isStandby={isStandbyPresentationActive}
                 onVizZoomChange={setVizZoom}
