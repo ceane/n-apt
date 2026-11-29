@@ -20,7 +20,7 @@ const collectSuites = (directory) =>
 const runJest = (args) => {
   const result = spawnSync(
     process.execPath,
-    [jestCli, ...args, "--runInBand"],
+    ["--expose-gc", jestCli, ...args, "--runInBand", "--verbose", "--logHeapUsage"],
     { cwd: repositoryRoot, env: process.env, stdio: "inherit" },
   );
 
