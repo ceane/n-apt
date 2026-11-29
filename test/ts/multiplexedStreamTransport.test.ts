@@ -76,6 +76,109 @@ describe("multiplexed stream transport", () => {
     transport.dispose();
   });
 
+  it("folds an options change into the initial subscribe while connecting", () => {
+    const socket = {
+      readyState: WebSocket.CONNECTING as number,
+      send: jest.fn(),
+      close: jest.fn(),
+      onopen: null as (() => void) | null,
+    };
+    const transport = createMultiplexedStreamTransport({
+      url: "ws://localhost/ws",
+      aesKey: {} as CryptoKey,
+      webSocketFactory: () => socket as unknown as WebSocket,
+    });
+    const stream: StreamKey = { sourceId: "mock-tx", mode: "tx" };
+    const subscription = transport.transportFactory(stream, () => undefined);
+    const options = {
+      mode: "tx" as const,
+      centerFrequencyHz: 137_100_000,
+      sampleRateHz: 3_200_000,
+      bandwidthHz: 1_000_000,
+      signal: "wifi",
+      powerDbm: -18,
+      ifftSize: 1024,
+    };
+    const updatedOptions = { ...options, centerFrequencyHz: 141_100_000 };
+    const command = {
+      scope: "subscriber" as const,
+      subscriptionId: "mock-tx-preview",
+      stream,
+    };
+
+    subscription.send({ type: "stream_subscribe", ...command, options });
+    subscription.send({
+      type: "stream_update_options",
+      ...command,
+      scope: "device",
+      options: updatedOptions,
+    });
+
+    expect(socket.send).not.toHaveBeenCalled();
+    socket.readyState = WebSocket.OPEN;
+    socket.onopen?.();
+    const messages = socket.send.mock.calls.map(([message]) =>
+      JSON.parse(message),
+    );
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({
+      type: "stream_subscribe",
+      options: updatedOptions,
+    });
+    transport.dispose();
+  });
+
+  it("updates an open but unacknowledged subscription without resubscribing", () => {
+    const socket = {
+      readyState: WebSocket.CONNECTING as number,
+      send: jest.fn(),
+      close: jest.fn(),
+      onopen: null as (() => void) | null,
+    };
+    const transport = createMultiplexedStreamTransport({
+      url: "ws://localhost/ws",
+      aesKey: {} as CryptoKey,
+      webSocketFactory: () => socket as unknown as WebSocket,
+    });
+    const stream: StreamKey = { sourceId: "mock-tx", mode: "tx" };
+    const subscription = transport.transportFactory(stream, () => undefined);
+    const options = {
+      mode: "tx" as const,
+      centerFrequencyHz: 137_100_000,
+      sampleRateHz: 3_200_000,
+      bandwidthHz: 1_000_000,
+      signal: "wifi",
+      powerDbm: -18,
+      ifftSize: 1024,
+    };
+    const updatedOptions = { ...options, centerFrequencyHz: 141_100_000 };
+    const command = {
+      scope: "subscriber" as const,
+      subscriptionId: "mock-tx-preview",
+      stream,
+    };
+
+    subscription.send({ type: "stream_subscribe", ...command, options });
+    socket.readyState = WebSocket.OPEN;
+    socket.onopen?.();
+    subscription.send({
+      type: "stream_update_options",
+      ...command,
+      scope: "device",
+      options: updatedOptions,
+    });
+
+    const messages = socket.send.mock.calls.map(([message]) =>
+      JSON.parse(message),
+    );
+    expect(messages.map((message) => message.type)).toEqual([
+      "stream_subscribe",
+      "stream_update_options",
+    ]);
+    expect(messages[1]).toMatchObject({ options: updatedOptions });
+    transport.dispose();
+  });
+
   it("sends a paused startup frame request after the socket opens", () => {
     const socket = {
       readyState: WebSocket.CONNECTING as number,

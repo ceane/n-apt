@@ -646,7 +646,14 @@ export const createMultiplexedStreamTransport = ({
           entry.deliveryPolicy = message.deliveryPolicy ?? "lossless";
         } else if (message.type === "stream_update_options") {
           entry.options = message.options;
-          advanceOptionsRevision(entry, entry.minimumOptionsRevision + 1);
+          if (socket?.readyState === WebSocket.OPEN) {
+            advanceOptionsRevision(entry, entry.minimumOptionsRevision + 1);
+          } else {
+            // The initial subscribe will include these desired options when
+            // the socket opens. Do not advance its revision before the server
+            // has had a chance to establish the stream.
+            return;
+          }
         } else if (message.type === "stream_set_paused") {
           entry.paused = message.paused;
         } else if (message.type === "stream_request_frame" &&

@@ -312,18 +312,18 @@ export const createSourceModeStreamManager = ({
   ): void => {
     if (optionsEqual(entry.options, options)) return;
 
-    // The initial subscribe can resolve locally before the WebSocket opens.
-    // Fold an early settings change into the desired subscribe options; there
-    // is no physical stream to reconfigure yet, so keep revision 1.
+    // Keep an early settings change ordered behind the initial subscribe. If
+    // that subscribe has already reached the server, sending it again with the
+    // same id is rejected; if the socket has not opened yet, the transport
+    // folds this update into the initial subscribe options.
     if (!entry.transportReady) {
       entry.options = cloneOptions(options);
       entry.transport.send({
-        type: "stream_subscribe",
-        scope: "subscriber",
+        type: "stream_update_options",
+        scope: STREAM_CONTROL_CONTRACT[entry.key.mode].settings,
         subscriptionId: entry.transportSubscriptionId,
         stream: entry.key,
         options: cloneOptions(options),
-        deliveryPolicy: entry.transportDeliveryPolicy,
       });
       if (notifySubscribers) {
         notify(entry, {
