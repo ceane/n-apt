@@ -4,6 +4,14 @@ import { createLiveReduxStreamHarness } from "./helpers/liveReduxStreamHarness";
 const MOCK_APT_SOURCE_ID = "mock-apt";
 const MOCK_TX_SOURCE_ID = "mock-tx";
 
+const reportTestProgress = (stage: string, detail = "") => {
+  const testName = expect.getState().currentTestName ?? "unknown test";
+  const heapMb = Math.round(process.memoryUsage().heapUsed / 1024 / 1024);
+  process.stdout.write(
+    `[live-redux-stream] ${stage}: ${testName}${detail ? ` ${detail}` : ""} (heap ${heapMb} MB)\n`,
+  );
+};
+
 const waitForMockAptStreaming = async (
   harness: Awaited<ReturnType<typeof createLiveReduxStreamHarness>>,
 ) =>
@@ -72,7 +80,12 @@ describe("live Redux/source-mode stream harness", () => {
     await harness.quiesce();
   };
 
-  beforeEach(resetToBaseline);
+  beforeEach(async () => {
+    reportTestProgress("start");
+    await resetToBaseline();
+  });
+
+  afterEach(() => reportTestProgress("end"));
 
   test("loads both built-in mock sources on control-plane connect", async () => {
     const snapshot = harness.snapshot();
@@ -542,6 +555,7 @@ describe("live Redux/source-mode stream harness", () => {
 
     await fc.assert(
       fc.asyncProperty(previewCase, async (settings) => {
+        reportTestProgress("preview-case-start", JSON.stringify(settings));
         const beforeFrame = harness.snapshot().txPresentation;
         await harness.requestNextStandbyFrame({
           sourceId: MOCK_TX_SOURCE_ID,
@@ -569,6 +583,10 @@ describe("live Redux/source-mode stream harness", () => {
             );
           },
           20_000,
+        );
+        reportTestProgress(
+          "preview-case-received",
+          `epoch=${preview.txPresentation.streamEpoch} sequence=${preview.txPresentation.sequence}`,
         );
 
         expect(preview.txPresentation.frameStatus).toBe("standby");
