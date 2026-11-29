@@ -81,7 +81,7 @@
     "build:wasm": "./scripts/build/build_wasm.sh",
     "build": "npm run build:rust && npm run build:wasm && npm run build:frontend",
     "test": "jest test/ts && npm run test:shader",
-    "test:integration": "jest test/integration --runInBand",
+    "test:integration": "node scripts/test/run-integration-suites.mjs",
     "test:encrypted-ml:contract": "node --import tsx --test test/scripts/encryptedMlBundleLoader.integration.test.mjs",
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage",
