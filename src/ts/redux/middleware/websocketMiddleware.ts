@@ -2026,10 +2026,19 @@ export const isCurrentManagedRxTarget = (
   const selectedSourceId =
     rootState.sourceSelection?.selectedSourceId ??
     state.sourceSelection?.selectedSourceId;
+  const requestedSource = requestedSourceId
+    ? (state.sources ?? []).find(
+        (candidate: SourceInfo) => candidate.id === requestedSourceId,
+      )
+    : null;
+  const resolvedSourceId = resolveManagedRxSourceId({
+    activeSourceId: state.activeSourceId,
+    requestedSourceId: requestedSource?.id ?? null,
+    selectedSourceId,
+    sources: state.sources ?? [],
+  });
   return (
-    (state.activeSourceId === sourceId ||
-      requestedSourceId === sourceId ||
-      selectedSourceId === sourceId) &&
+    resolvedSourceId === sourceId &&
     !!source &&
     source.capabilities?.can_receive !== false &&
     !!source.iq_format &&

@@ -4,6 +4,7 @@ import spectrumSlice from "@n-apt/redux/slices/spectrumSlice";
 import websocketMiddleware, {
   buildManagedRxOptions,
   getManagedStreamDebugSnapshot,
+  isCurrentManagedRxTarget,
   resetWebSocketMiddlewareState,
   resolveManagedRxDeviceOptionUpdates,
   shouldResetManagedRxStartupFrameRequest,
@@ -144,6 +145,37 @@ describe("managed stream message routing", () => {
         sourceStatuses: { "mock-apt": "receiving" },
       } as any),
     );
+  });
+
+  it("keeps the resolver-selected RX fallback when Mock Tx is active and selected", () => {
+    const rootState = {
+      sourceSelection: { selectedSourceId: "mock-tx" },
+      websocket: {
+        activeSourceId: "mock-tx",
+        sources: [
+          {
+            id: "mock-apt",
+            kind: "mock_apt",
+            capability: "rx",
+            status: "receiving",
+            iq_format: { element_type: "u8", layout: "interleaved_iq" },
+          },
+          {
+            id: "mock-tx",
+            kind: "mock_tx",
+            capability: "tx",
+            status: "standby",
+          },
+        ],
+        sourceStatuses: {
+          "mock-apt": "receiving",
+          "mock-tx": "standby",
+        },
+      },
+    };
+
+    expect(isCurrentManagedRxTarget(rootState, "mock-apt")).toBe(true);
+    expect(isCurrentManagedRxTarget(rootState, "mock-tx")).toBe(false);
   });
 
   afterEach(() => {
