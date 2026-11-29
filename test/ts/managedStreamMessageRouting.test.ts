@@ -496,7 +496,7 @@ describe("managed stream message routing", () => {
     );
   });
 
-  it("queues a Tx preview request immediately after its option update", async () => {
+  it("waits for Mock Tx preview options before requesting the frame", async () => {
     store.dispatch(
       updateDeviceState({
         activeSourceId: "mock-tx",
@@ -519,37 +519,60 @@ describe("managed stream message routing", () => {
     );
     const streamSocket = await openManagedTxStream();
 
+    const options = {
+      centerFrequencyHz: 138_000_000,
+      sampleRateHz: 2_400_000,
+      bandwidthHz: 2_400_000,
+      viewCenterHz: 138_000_000,
+      viewSampleRateHz: 3_200_000,
+      signal: "wifi",
+      powerDbm: -18,
+      ifftSize: 1024,
+    };
     store.dispatch({
       type: "websocket/requestManagedStreamFrame",
       payload: {
         sourceId: "mock-tx",
         mode: "tx",
-        options: {
-          centerFrequencyHz: 138_000_000,
-          sampleRateHz: 2_400_000,
-          bandwidthHz: 2_400_000,
-          viewCenterHz: 138_000_000,
-          viewSampleRateHz: 3_200_000,
-          signal: "wifi",
-          powerDbm: -18,
-          ifftSize: 1024,
-        },
+        options,
       },
     });
 
+    let updateOptions: unknown;
     await waitFor(() => {
-      const messages = streamSocket.send.mock.calls.map(
-        ([message]) => message as string,
-      );
-      const updateIndex = messages.findIndex((message) =>
-        message.includes('"type":"stream_update_options"'),
-      );
-      const requestIndex = messages.findIndex((message) =>
-        message.includes('"type":"stream_request_frame"'),
-      );
-      expect(updateIndex).toBeGreaterThanOrEqual(0);
-      expect(requestIndex).toBeGreaterThan(updateIndex);
+      const serialized = streamSocket.send.mock.calls
+        .map(([message]) => message as string)
+        .find((message) => message.includes('"type":"stream_update_options"'));
+      expect(serialized).toBeDefined();
+      updateOptions = (JSON.parse(serialized!) as { options: unknown }).options;
     });
+    expect(streamSocket.send).not.toHaveBeenCalledWith(
+      expect.stringContaining('"type":"stream_request_frame"'),
+    );
+
+    streamSocket.onmessage?.({
+      data: JSON.stringify({
+        type: "stream_options_applied",
+        sourceId: "mock-tx",
+        mode: "tx",
+        streamEpoch: 1,
+        optionsRevision: 2,
+        options: updateOptions,
+      }),
+    } as MessageEvent);
+
+    await waitFor(() =>
+      expect(streamSocket.send).toHaveBeenCalledWith(
+        expect.stringContaining('"type":"stream_request_frame"'),
+      ),
+    );
+    const updateCall = streamSocket.send.mock.calls.findIndex(([message]) =>
+      (message as string).includes('"type":"stream_update_options"'),
+    );
+    const requestCall = streamSocket.send.mock.calls.findIndex(([message]) =>
+      (message as string).includes('"type":"stream_request_frame"'),
+    );
+    expect(requestCall).toBeGreaterThan(updateCall);
   });
 
   it("waits for settled viewport options before requesting the paused frame", async () => {

@@ -4314,13 +4314,22 @@ const createWebSocketMiddleware =
           const subscription = managedTxSubscription;
           if (subscription && managedTxSourceId === sourceId) {
             const optionsUpdate = subscription.updateOptions(previewOptions);
-            // Both controls use the same ordered stream socket. Send the
-            // one-shot after the option update so the backend applies the new
-            // geometry first, without making frame delivery depend on the
-            // separate options acknowledgement arriving.
+            // An update can be queued behind an earlier device update. Wait
+            // for this geometry to be acknowledged before requesting its
+            // preview, or the one-shot can capture the older settings.
             pendingManagedTxOptions = null;
             pendingManagedTxFrameRequestSourceId = null;
             void optionsUpdate
+              .then(() => {
+                if (
+                  managedTxSubscription !== subscription ||
+                  managedTxSourceId !== sourceId ||
+                  pendingManagedTxPreviewOptions !== previewOptions
+                ) {
+                  return;
+                }
+                subscription.requestNextFrame();
+              })
               .catch((error: unknown) => {
                 if (
                   managedTxSubscription === subscription &&
@@ -4335,7 +4344,6 @@ const createWebSocketMiddleware =
                   );
                 }
               });
-            subscription.requestNextFrame();
           } else {
             syncManagedStreamSubscriptions(dispatch, getState);
           }
