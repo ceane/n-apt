@@ -110,6 +110,8 @@ describe("multiplexed stream makeFrame fuzz", () => {
           makeFrame({
             sourceId: "hackrf-test",
             mode: "rx",
+            streamEpoch: 0,
+            sequence: 0,
             centerFrequencyHz,
             sampleRateHz,
             iqData: "QUJD",

@@ -542,6 +542,7 @@ export const shouldRequestPausedPreview = (
   txBindingSourceId?: string | null,
 ): boolean => {
   if (!source) return false;
+  if (source.id === txBindingSourceId) return false;
   if (source.status === "transmitting") return false;
   // SpectrumRoute owns Mock Tx one-shots; stacking an incomplete request here
   // can leave the monitor on a noise-floor / Loading path.

@@ -778,9 +778,7 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
     selectedSourceId || activeSourceId,
     selectedStreamMode,
   );
-  const dataRef = isSelectedSourceTxMode
-    ? modeFrameRef
-    : wsDataRef ?? modeFrameRef;
+  const dataRef = wsDataRef ?? modeFrameRef;
   // supports_tx_monitor is a capability, not the current mode. The Tx
   // monitor pipeline must only be active after an explicit Tx-mode switch.
   const isMockTxMonitorActive =
@@ -3247,6 +3245,9 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
                 placeholderState={livePlaceholderState}
                 placeholderErrorReason={livePlaceholderErrorReason}
                 presentationPolicy={presentedLiveSourceLifecycle.presentation}
+                loadingPlaceholderDelayMs={
+                  isSourceHandoffOverlayPending ? 2_000 : 160
+                }
                 onRenderableFrameChange={handleRenderableLiveFrameChange}
                 isStandby={isStandbyPresentationActive}
                 onVizZoomChange={setVizZoom}

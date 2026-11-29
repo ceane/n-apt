@@ -35,14 +35,15 @@ export function useFftRenderCoordinator({
       interactionRenderRef.current = animation.requestInteractionRender;
     }
     return () => {
-      if (forceRenderRef?.current === animation.forceRender) {
+      if (forceRenderRef && forceRenderRef.current === animation.forceRender) {
         forceRenderRef.current = null;
       }
-      if (requestRenderRef?.current === animation.requestRender) {
+      if (requestRenderRef && requestRenderRef.current === animation.requestRender) {
         requestRenderRef.current = null;
       }
       if (
-        interactionRenderRef?.current === animation.requestInteractionRender
+        interactionRenderRef &&
+        interactionRenderRef.current === animation.requestInteractionRender
       ) {
         interactionRenderRef.current = null;
       }

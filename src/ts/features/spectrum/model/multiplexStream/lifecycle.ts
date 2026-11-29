@@ -816,10 +816,9 @@ export const resolveLiveSourceLifecycle = ({
         ? `The server connection was lost. Reconnecting… (attempt ${reconnectAttempts}/${maxReconnectAttempts}). Waiting for the device stream.`
         : "The server connection was lost. Reconnecting to the device stream.";
     return result("recovering", {
-      kind: "error",
+      kind: "loading",
+      paneLabel: "server",
       sourceLabel: resolvedSourceLabel,
-      reason: "Server down",
-      title: "Server Down",
       message: retryMessage,
     });
   }

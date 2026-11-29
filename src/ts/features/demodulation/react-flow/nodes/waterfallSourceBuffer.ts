@@ -1,4 +1,4 @@
-import { computeComplexIqSpectrum } from "@n-apt/spectrum/fft/complexSpectrum";
+import { computeComplexIqSpectrum } from "@n-apt/spectrum/public/complexSpectrum";
 import { newestIqWindow } from "@n-apt/spectrum/public/FIFOWaterfall";
 import { subscribeFrameArrivals } from "@n-apt/app/infrastructure/visualization/frameArrivalRuntime";
 import {

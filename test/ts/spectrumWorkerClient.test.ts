@@ -24,7 +24,7 @@ test("keeps an unread full FFT when the next frame preview arrives before paint"
   client.submit(b, config);
   worker.onmessage({ data: { id: 1, stage: "complete", spectrum: full } });
   worker.onmessage({ data: { id: 2, stage: "preview", spectrum: new Float32Array(4) } });
-  expect(client.read(b, config)).toEqual({ frame: a, spectrum: full, isPreview: false });
+  expect(client.read(b, config)).toEqual({ frame: a, spectrum: full, isPreview: false, backend: "wasm" });
   worker.onmessage({ data: { id: 2, stage: "complete", spectrum: new Float32Array(8) } });
   expect(client.read(b, config)?.frame).toBe(b);
   client.dispose();
@@ -43,7 +43,7 @@ test("publishes each completion while keeping only the latest pending frame", ()
   expect(worker.postMessage).toHaveBeenCalledTimes(2);
   expect(onResult).toHaveBeenCalledTimes(1);
   expect(onResult).toHaveBeenLastCalledWith(expect.objectContaining({ frame: a }));
-  expect(client.read(c, config)).toEqual({ frame: a, spectrum: new Float32Array(8).fill(-50), isPreview: false });
+  expect(client.read(c, config)).toEqual({ frame: a, spectrum: new Float32Array(8).fill(-50), isPreview: false, backend: "wasm" });
   worker.onmessage({ data: { id: worker.postMessage.mock.calls[1][0].id, spectrum: new Float32Array(8).fill(-42) } });
   expect(onResult).toHaveBeenCalledTimes(2);
   expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ frame: c }));
@@ -105,12 +105,14 @@ test("publishes a same-frame preview before replacing it with the full FFT", () 
     frame: input,
     spectrum: preview,
     isPreview: true,
+    backend: "wasm",
   });
   expect(onResult).toHaveBeenCalledTimes(1);
   expect(onResult).toHaveBeenNthCalledWith(1, {
     frame: input,
     spectrum: preview,
     isPreview: true,
+    backend: "wasm",
   });
   expect(worker.postMessage).toHaveBeenCalledTimes(1);
 
@@ -119,12 +121,14 @@ test("publishes a same-frame preview before replacing it with the full FFT", () 
     frame: input,
     spectrum: full,
     isPreview: false,
+    backend: "wasm",
   });
   expect(onResult).toHaveBeenCalledTimes(2);
   expect(onResult).toHaveBeenNthCalledWith(2, {
     frame: input,
     spectrum: full,
     isPreview: false,
+    backend: "wasm",
   });
   client.dispose();
 });

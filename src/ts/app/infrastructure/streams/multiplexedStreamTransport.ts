@@ -126,6 +126,31 @@ export const makeFrame = async (
   const iqData = message.iqCiphertext instanceof Uint8Array
     ? await decryptBinaryPayload(aesKey, message.iqCiphertext, message.iqAdditionalData as ArrayBuffer)
     : await decryptPayloadBytes(aesKey, String(message.iqData ?? ""));
+  const rawSpectrumPayload = message.spectrumIqData ?? message.spectrum_iq_data;
+  const spectrumIqData = typeof rawSpectrumPayload === "string"
+    ? await decryptPayloadBytes(aesKey, rawSpectrumPayload)
+    : rawSpectrumPayload instanceof Uint8Array
+      ? rawSpectrumPayload
+      : undefined;
+  const rawCorrection = message.spectrumPpmCorrection ?? message.spectrum_ppm_correction;
+  const correction = rawCorrection && typeof rawCorrection === "object"
+    ? rawCorrection as Record<string, unknown>
+    : undefined;
+  const correctionNumber = (value: unknown): number | null =>
+    typeof value === "number" && Number.isFinite(value) ? value : null;
+  const correctionHz = correctionNumber(
+    correction?.correctionHz ?? correction?.correction_hz,
+  );
+  const inputPerOutput = correctionNumber(
+    correction?.inputPerOutput ?? correction?.input_per_output,
+  );
+  const sourceOffset = correctionNumber(
+    correction?.sourceOffset ?? correction?.source_offset,
+  );
+  const spectrumPpmCorrection =
+    correctionHz !== null && inputPerOutput !== null && sourceOffset !== null
+      ? { correctionHz, inputPerOutput, sourceOffset }
+      : undefined;
   const centerFrequencyHz =
     typeof message.centerFrequencyHz === "number" &&
     Number.isFinite(message.centerFrequencyHz)
@@ -156,6 +181,16 @@ export const makeFrame = async (
     is_fresh: message.isFresh !== false,
     is_tx_preview: message.isTxPreview === true ? true : undefined,
     iq_data: iqData,
+    ...(spectrumIqData ? { spectrum_iq_data: spectrumIqData } : {}),
+    ...(spectrumPpmCorrection
+      ? {
+          spectrum_ppm_correction: {
+            correction_hz: spectrumPpmCorrection.correctionHz,
+            input_per_output: spectrumPpmCorrection.inputPerOutput,
+            source_offset: spectrumPpmCorrection.sourceOffset,
+          },
+        }
+      : {}),
   };
   return {
     type: "stream_frame",
@@ -168,6 +203,8 @@ export const makeFrame = async (
     centerFrequencyHz,
     sampleRateHz: sampleRateHz ?? 0,
     iqData,
+    ...(spectrumIqData ? { spectrumIqData } : {}),
+    ...(spectrumPpmCorrection ? { spectrumPpmCorrection } : {}),
     frame,
   };
 };
@@ -381,7 +418,9 @@ export const createMultiplexedStreamTransport = ({
           paused: true,
         });
       }
-      if (connection.pendingFrameRequest) {
+      // A Tx preview needs the server's accepted subscription before the
+      // one-shot request is valid. Rx retains its paused-startup behavior.
+      if (connection.pendingFrameRequest && connection.key.mode === "rx") {
         connection.pendingFrameRequest = false;
         send({
           type: "stream_request_frame",

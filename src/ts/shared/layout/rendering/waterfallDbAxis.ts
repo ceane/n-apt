@@ -69,7 +69,7 @@ export function composeWaterfallCanvasWithDbAxis({
   const plotWidth = waterfallCanvas.width - leftCrop - rightCrop;
   if (plotWidth <= 0) return waterfallCanvas;
 
-  const labels = [`${dbMax}${unit}`, `${dbMin}${unit}`];
+  const labels = [`${dbMax}${unit}`, `${dbMin}`];
   // Reserve enough room for fractional values without clipping the left edge.
   const labelWidth = Math.max(...labels.map((label) => label.length)) * LABEL_FONT_SIZE_PX * 0.7;
   const gutterWidth = Math.ceil(Math.max(AXIS_GUTTER_WIDTH_PX, labelWidth + LABEL_INSET_PX) * dpr);

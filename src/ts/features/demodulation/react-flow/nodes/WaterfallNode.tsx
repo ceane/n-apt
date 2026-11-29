@@ -353,7 +353,8 @@ const AnalysisThemeRow = styled.div`
   gap: 8px;
   flex: 0 0 auto;
   width: auto;
-  padding: 0;
+  padding-top: 12px;
+  border-top: 0;
   background: transparent;
   pointer-events: auto;
 `;

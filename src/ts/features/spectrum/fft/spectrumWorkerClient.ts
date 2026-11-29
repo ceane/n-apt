@@ -87,6 +87,7 @@ export class SpectrumWorkerClient {
       const job = this.inFlight;
       if (this.disposed) return;
       if (!job || data.id !== job.id) {
+        browserPipelineMetrics.workerResultRejectedAsStale();
         return;
       }
       browserPipelineMetrics.finishTiming("workerRoundTrip", job.startedAt);
@@ -104,11 +105,11 @@ export class SpectrumWorkerClient {
       // Publish every frame that can still be displayed in the active scope.
       // A newer same-scope frame may be pending, but waiting for it freezes the
       // spectrum on slower workers. Different-scope results are already stale.
-      if (
+      const shouldPublish =
         (!pending || pending.scope === completed.scope) &&
         !(isPreview && this.hasUnreadComplete &&
-          this.completed?.scope === completed.scope)
-      ) {
+          this.completed?.scope === completed.scope);
+      if (shouldPublish) {
         // A following preview can arrive before RAF consumes the full FFT.
         // Preserve that completion so waterfall/history ingestion cannot starve.
         this.completed = completed;
@@ -119,6 +120,8 @@ export class SpectrumWorkerClient {
           isPreview,
           backend,
         });
+      } else {
+        browserPipelineMetrics.workerResultRejectedAsStale();
       }
       if (!isPreview) {
         this.pending = null;
@@ -183,6 +186,7 @@ export class SpectrumWorkerClient {
       startedAt: null,
     };
     if (this.inFlight) {
+      if (this.pending) browserPipelineMetrics.frameReplaced();
       this.pending = job;
     } else {
       this.start(job);

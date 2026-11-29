@@ -306,7 +306,10 @@ export const useVfoTuner = ({
     }
     return () => {
       subscribers?.delete(listener);
-      if (subscribers?.size === 0) sharedVfoSubscribers.delete(viewSyncKey);
+      if (subscribers?.size === 0) {
+        sharedVfoSubscribers.delete(viewSyncKey);
+        sharedVfoViews.delete(viewSyncKey);
+      }
       if (localSharedViewListenerRef.current === listener) {
         localSharedViewListenerRef.current = null;
       }

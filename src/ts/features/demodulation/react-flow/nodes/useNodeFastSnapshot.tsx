@@ -4,7 +4,7 @@ import { getSettingsDefaults } from "@n-apt/settings/public/settingsDefaults";
 import {
   useSnapshot,
   type FastCanvases,
-} from "@n-apt/capture/hooks/useSnapshot";
+} from "@n-apt/capture/public/useSnapshot";
 import type { SnapshotData } from "@n-apt/spectrum/public/FFTCanvas";
 import type { DemodNodeDataPatch } from "@n-apt/demodulation/react-flow/nodes/usePersistDemodNodeData";
 

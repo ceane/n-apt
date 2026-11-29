@@ -235,7 +235,7 @@ describe("mirror scroll direction continuity", () => {
     jest.restoreAllMocks();
   });
 
-  it("keeps ascending while scrolling up the baseband and descending while returning", () => {
+  it("keeps descending while scrolling down the baseband and ascending while returning", () => {
     renderHook(() =>
       useSpectrumInteraction(
         harness.buildOptions({
@@ -252,7 +252,7 @@ describe("mirror scroll direction continuity", () => {
     );
 
     for (let tick = 1; tick <= 120; tick += 1) {
-      // In the baseband view, positive deltaY moves toward higher displayed frequencies.
+      // Native positive deltaY moves toward lower displayed frequencies.
       harness.wheel({ deltaY: 120, clientY: VFO_WHEEL_CLIENT_Y });
       const current = displayViewport(
         harness.frequencyRangeRef,
@@ -261,7 +261,7 @@ describe("mirror scroll direction continuity", () => {
       );
       assertMonotonicDisplayCenter({
         step: tick,
-        direction: "ascending",
+        direction: "descending",
         previousCenter: previous.center,
         currentCenter: current.center,
         pinnedAtEdge: current.center === previous.center,
@@ -283,7 +283,7 @@ describe("mirror scroll direction continuity", () => {
       );
       assertMonotonicDisplayCenter({
         step: 120 + tick,
-        direction: "descending",
+        direction: "ascending",
         previousCenter: previous.center,
         currentCenter: current.center,
         pinnedAtEdge: current.center === previous.center,
@@ -352,8 +352,8 @@ describe("mirror scroll direction continuity", () => {
       );
       const direction: "ascending" | "descending" =
         random() < 0.5 ? "ascending" : "descending";
-      // At baseband, positive deltaY increases the displayed frequency.
-      const deltaSign = direction === "ascending" ? 1 : -1;
+      // At baseband, positive native deltaY lowers the displayed frequency.
+      const deltaSign = direction === "ascending" ? -1 : 1;
 
       for (let step = 0; step < 180; step += 1) {
         const magnitude = 40 + random() * 120;
@@ -615,11 +615,11 @@ describe("mirror GPU resample continuity", () => {
     displayRange: { min: number; max: number },
   ) => {
     const view = new DataView(data);
-    expect(view.getFloat32(36, true)).toBe(0);
-    expect(view.getFloat32(40, true)).toBeCloseTo(
+    expect(view.getFloat32(36, true)).toBeCloseTo(
       (displayRange.max - displayRange.min) / (1380 - 40) / 2,
       4,
     );
+    expect(view.getFloat32(40, true)).toBe(0);
     expect(view.getFloat32(44, true)).toBe(0);
   };
 

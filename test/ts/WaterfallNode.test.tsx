@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import React from "react";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render as renderWithoutTheme, screen } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import {
   getBrushCurveControlPoint,
@@ -26,6 +26,7 @@ import {
 import { ThemeProvider } from "styled-components";
 import { buildAppTheme } from "@n-apt/ui/Theme";
 import { THEME_TOKENS } from "@n-apt/consts";
+import { WATERFALL_NODE_HEIGHT } from "@n-apt/demodulation/react-flow/nodes/waterfallLayout";
 
 const theme = buildAppTheme({
   accentColor: THEME_TOKENS.colors.dark.primary,
@@ -34,6 +35,9 @@ const theme = buildAppTheme({
   resolvedMode: "dark",
   waterfallTheme: "classic",
 });
+
+const render = (ui: React.ReactElement) =>
+  renderWithoutTheme(<ThemeProvider theme={theme}>{ui}</ThemeProvider>);
 
 const mockReduxState = {
   websocket: {
@@ -46,6 +50,9 @@ const mockReduxState = {
   spectrum: { fftMinDb: -120, fftMaxDb: 0 },
   settings: { mirrorIqBasebandBelowZero: false },
 };
+const mockWaterfallFeeds: Array<{
+  subscribe: (listener: (waveform: Float32Array) => void) => () => void;
+}> = [];
 
 jest.mock("@n-apt/redux", () => ({
   useAppSelector: (selector: (state: unknown) => unknown) =>
@@ -131,6 +138,7 @@ jest.mock("@n-apt/spectrum/FIFOWaterfall", () => ({
       subscribe: (listener: (waveform: Float32Array) => void) => () => void;
     };
   }) => {
+    if (props.waveformFeed) mockWaterfallFeeds.push(props.waveformFeed);
     React.useEffect(
       () => props.waveformFeed?.subscribe(() => undefined),
       [props.waveformFeed],
@@ -183,6 +191,7 @@ describe("WaterfallNode", () => {
     mockReduxState.websocket.sources = [];
     mockReduxState.waterfall.sourceMode = "live";
     mockReduxState.theme.patternOverNonHardwareSources = true;
+    mockWaterfallFeeds.length = 0;
   });
 
   it("patterns the demod waterfall for a mock source", () => {
@@ -700,7 +709,7 @@ describe("WaterfallNode", () => {
     );
     expect(screen.getByText("1x")).toBeInTheDocument();
     expect(getComputedStyle(screen.getByTestId("waterfall-node")).height).toBe(
-      "500px",
+      `${WATERFALL_NODE_HEIGHT}px`,
     );
     expect(screen.getByTestId("waterfall-canvas")).toHaveAttribute(
       "data-history-fill",
@@ -831,7 +840,7 @@ describe("WaterfallNode", () => {
     );
   });
 
-  it("processes a new row when a reused live frame receives new IQ data", () => {
+  it("feeds a new row when a reused live frame receives new IQ data", () => {
     const { __testLiveFrame: liveFrame } = jest.requireMock(
       "@n-apt/redux/middleware/websocketMiddleware",
     ) as {
@@ -841,22 +850,17 @@ describe("WaterfallNode", () => {
         iq_data: Uint8Array;
       };
     };
-    const { __mockProcessIqToDbmSpectrum: processSpectrum } = jest.requireMock(
-      "@n-apt/spectrum/hooks/useWasmSimdMath",
-    ) as { __mockProcessIqToDbmSpectrum: jest.Mock };
-    processSpectrum.mockClear();
-
     render(
       <WaterfallNode
         data={{ label: "Beat Waterfall", waterfallOptions: true }}
       />,
     );
-    expect(processSpectrum).toHaveBeenCalledTimes(1);
-    expect(processSpectrum).toHaveBeenLastCalledWith(
-      liveFrame.iq_data,
-      0,
-      4096,
+    const rows: Float32Array[] = [];
+    const unsubscribe = mockWaterfallFeeds.at(-1)!.subscribe((row) =>
+      rows.push(row),
     );
+    const initialRowCount = rows.length;
+    expect(initialRowCount).toBeGreaterThan(0);
 
     liveFrame.iq_data = new Uint8Array([140, 120, 141, 119]);
     const { __emitSourceFrame: emitSourceFrame } = jest.requireMock(
@@ -864,10 +868,12 @@ describe("WaterfallNode", () => {
     ) as { __emitSourceFrame: () => void };
     act(() => emitSourceFrame());
 
-    expect(processSpectrum).toHaveBeenCalledTimes(2);
+    expect(rows).toHaveLength(initialRowCount + 1);
+    expect(rows.at(-1)).not.toBe(rows.at(-2));
+    unsubscribe();
   });
 
-  it("processes a new row when the stream mutates a reused IQ buffer", () => {
+  it("detects in-place IQ mutations when the stream reuses its buffer", () => {
     const { __testLiveFrame: liveFrame } = jest.requireMock(
       "@n-apt/redux/middleware/websocketMiddleware",
     ) as {
@@ -877,17 +883,17 @@ describe("WaterfallNode", () => {
         iq_data: Uint8Array;
       };
     };
-    const { __mockProcessIqToDbmSpectrum: processSpectrum } = jest.requireMock(
-      "@n-apt/spectrum/hooks/useWasmSimdMath",
-    ) as { __mockProcessIqToDbmSpectrum: jest.Mock };
-    processSpectrum.mockClear();
-
     render(
       <WaterfallNode
         data={{ label: "Beat Waterfall", waterfallOptions: true }}
       />,
     );
-    expect(processSpectrum).toHaveBeenCalledTimes(1);
+    const rows: Float32Array[] = [];
+    const unsubscribe = mockWaterfallFeeds.at(-1)!.subscribe((row) =>
+      rows.push(row),
+    );
+    const initialRowCount = rows.length;
+    expect(initialRowCount).toBeGreaterThan(0);
 
     liveFrame.iq_data[0] = 150;
     const { __emitSourceFrame: emitSourceFrame } = jest.requireMock(
@@ -895,7 +901,9 @@ describe("WaterfallNode", () => {
     ) as { __emitSourceFrame: () => void };
     act(() => emitSourceFrame());
 
-    expect(processSpectrum).toHaveBeenCalledTimes(2);
+    expect(rows).toHaveLength(initialRowCount + 1);
+    expect(rows.at(-1)).not.toBe(rows.at(-2));
+    unsubscribe();
   });
 
   it("provides compact right-side min and max dB controls", () => {

@@ -117,7 +117,11 @@ describe("useCaptureWholeChannelSegments", () => {
 
     let segments: Awaited<ReturnType<typeof result.current>> = [];
     await act(async () => {
-      segments = await result.current();
+      segments = await result.current({
+        captureVideoHistory: true,
+        frameRate: 60,
+        durationMs: 1000,
+      });
     });
 
     expect(segments.map((segment: any) => segment.visualRange)).toEqual([

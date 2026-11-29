@@ -552,6 +552,8 @@ describe("live Redux/source-mode stream harness", () => {
           () => harness.snapshot(),
           (value) => {
             const frame = value.txPresentation;
+            const isCurrentStandbyPreview =
+              frame.frameStatus === "standby" && frame.isTxPreview;
             const newerEpoch =
               frame.streamEpoch !== null &&
               frame.streamEpoch !== beforeFrame.streamEpoch;
@@ -562,8 +564,8 @@ describe("live Redux/source-mode stream harness", () => {
             return (
               frame.sourceId === MOCK_TX_SOURCE_ID &&
               frame.sequence !== null &&
-              (newerEpoch || newerSequence ||
-                value.managed.tx.streamEpoch !== beforeFrame.streamEpoch)
+              isCurrentStandbyPreview &&
+              (newerEpoch || newerSequence)
             );
           },
           20_000,

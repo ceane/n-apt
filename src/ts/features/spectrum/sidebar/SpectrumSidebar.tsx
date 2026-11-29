@@ -3324,7 +3324,8 @@ export const SpectrumSidebar: React.FC<SpectrumSidebarProps> = ({
               txBindingSourceId: txSuiteSourceId,
               txPreviewSourceId,
             });
-            const transition = mode.isTxMode
+            const isLeavingTxPreview = txPreviewSourceId === id;
+            const transition = mode.isTxMode || isLeavingTxPreview
               ? resolveSourceModeTransition({
                   sourceId: id,
                   duplexMode: mode.duplexMode,

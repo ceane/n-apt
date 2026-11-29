@@ -364,6 +364,15 @@ const FidoVaultHint = styled.span`
   text-align: right;
 `;
 
+const FidoVaultStatus = styled.span`
+  padding: 2px 5px;
+  border: 1px solid ${(props) => props.theme.border};
+  border-radius: 4px;
+  color: ${(props) => props.theme.textSecondary};
+  font: 9px ${(props) => props.theme.typography.mono};
+  white-space: nowrap;
+`;
+
 const FidoVaultDialog = styled.dialog`
   position: fixed;
   inset: 50% auto auto 50%;
@@ -1167,10 +1176,14 @@ export const IQCaptureControlsSection: React.FC<
         if (!response.ok) {
           throw new Error(body.error || `Aspect save failed: HTTP ${response.status}`);
         }
+        const protectionMessage =
+          body.increasedProtection === undefined
+            ? ""
+            : body.increasedProtection
+              ? " with increased protection"
+              : " without increased protection";
         setDestinationMessage(
-          body.increasedProtection === false
-            ? `Saved ${body.files?.join(", ") || filename} to Aspect without increased protection.`
-            : `Saved ${body.files?.join(", ") || filename} to Aspect with increased protection.`,
+          `Saved ${body.files?.join(", ") || filename} to Aspect${protectionMessage}.`,
         );
         return;
       }
@@ -1700,6 +1713,9 @@ export const IQCaptureControlsSection: React.FC<
           tooltip="Use your enrolled FIDO security key to encrypt this capture. Unlock the key before capturing. FIDO-encrypted captures can also be decrypted with your recovery password."
         >
           <FidoVaultControls>
+          {hasFidoSecurityKey && (
+            <FidoVaultStatus>FIDO KEY ENROLLED</FidoVaultStatus>
+          )}
           {!hasFidoSecurityKey && (
             <>
               <FidoVaultHint>

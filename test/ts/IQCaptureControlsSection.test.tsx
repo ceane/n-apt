@@ -311,23 +311,37 @@ describe("IQCaptureControlsSection", () => {
   });
 
   it("does not offer encrypted .napt captures for mock sources", () => {
-    render(
+    const onCaptureFileTypeChange = jest.fn();
+    const { rerender } = render(
       <TestWrapper>
         <IQCaptureControlsSection
           {...defaultProps}
           isMockSource
+          onCaptureFileTypeChange={onCaptureFileTypeChange}
         />
       </TestWrapper>,
     );
 
     fireEvent.click(screen.getByText("Take an I/Q Capture"));
+    expect(onCaptureFileTypeChange).toHaveBeenCalledWith(".iq");
+    rerender(
+      <TestWrapper>
+        <IQCaptureControlsSection
+          {...defaultProps}
+          isMockSource
+          captureFileType=".iq"
+          captureEncrypted={false}
+          onCaptureFileTypeChange={onCaptureFileTypeChange}
+        />
+      </TestWrapper>,
+    );
 
     expect(screen.queryByRole("option", { name: /^\.napt/ })).toBeDisabled();
     expect(screen.getByRole("option", { name: ".iq" })).toBeEnabled();
     expect(screen.getByRole("option", { name: ".wav" })).toBeEnabled();
-    expect(screen.getByRole("checkbox", { name: "Encrypt capture with AES-256-GCM" })).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: "Encrypt capture with AES-256-GCM" })).toBeEnabled();
     expect(screen.getByRole("checkbox", { name: "Encrypt capture with AES-256-GCM" })).not.toBeChecked();
-    expect(defaultProps.onCaptureFileTypeChange).toHaveBeenCalledWith(".iq");
+    expect(onCaptureFileTypeChange).toHaveBeenCalledWith(".iq");
   });
 
   it("keeps the FIDO vault toggle available for authenticated non-WAV captures", () => {
@@ -405,7 +419,7 @@ describe("IQCaptureControlsSection", () => {
 
     expect(
       screen.getByRole("checkbox", { name: "Encrypt capture with AES-256-GCM" }),
-    ).toBeChecked();
+    ).not.toBeChecked();
     expect(
       screen.getByRole("checkbox", { name: "Encrypt capture with FIDO vault" }),
     ).toBeChecked();

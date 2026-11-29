@@ -2,8 +2,8 @@ import {
   createAccretiveWaterfallFeed,
   createWaterfallSourceFeed,
   cropAccretiveWaterfallRow,
-} from "../../src/ts/features/demodulation/react-flow/nodes/waterfallSourceBuffer";
-import { notifyFrameArrival } from "../../src/ts/app/infrastructure/visualization/frameArrivalRuntime";
+} from "@n-apt/demodulation/react-flow/nodes/waterfallSourceBuffer";
+import { notifyFrameArrival } from "@n-apt/app/infrastructure/visualization/frameArrivalRuntime";
 
 describe("accretive waterfall history", () => {
   it("retains the frame frequency and detects a retune with unchanged samples", () => {

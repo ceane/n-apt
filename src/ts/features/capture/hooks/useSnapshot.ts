@@ -1,4 +1,4 @@
-import { useCallback, useState, useMemo, useRef, useEffect } from "react";
+import { useCallback, useState, useMemo, useRef, useEffect, useContext } from "react";
 import { FFT_AREA_MIN, findBestFrequencyRange } from "@n-apt/consts";
 import { THEME_TOKENS } from "@n-apt/consts";
 import {
@@ -68,7 +68,7 @@ import {
   normalizeWaterfallDbForColor,
   WATERFALL_ONSCREEN_COLOR_MAX,
 } from "@n-apt/spectrum/public/waterfallColor";
-import { useTheme } from "styled-components";
+import { ThemeContext } from "styled-components";
 import type { AppStyledTheme } from "@n-apt/ui/Theme";
 import { formatSnapshotLocationLine } from "@n-apt/capture/snapshotLocation";
 import type { SnapshotMetadata } from "@n-apt/types/captureMetadata";
@@ -3585,9 +3585,9 @@ export function useSnapshot(
 ) {
   const appMode = useAppSelector((state) => state.theme.appMode);
   const dispatch = useAppDispatch();
-  const resolvedMode = useResolvedThemeMode(appMode);
+  const resolvedMode = useResolvedThemeMode(appMode ?? "dark");
   const staticThemeColors = THEME_TOKENS.colors[resolvedMode];
-  const styledTheme = useTheme() as Partial<AppStyledTheme> & {
+  const styledTheme = (useContext(ThemeContext) ?? {}) as Partial<AppStyledTheme> & {
     colors?: Partial<AppStyledTheme["colors"]>;
   };
 

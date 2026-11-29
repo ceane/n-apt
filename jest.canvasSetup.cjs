@@ -838,6 +838,20 @@ global.navigator.gpu = {
           getBindGroupLayout: jest.fn(() => ({})),
         };
       }),
+
+      /**
+       * Mock WebGPU createRenderPipelineAsync method.
+       *
+       * @param {GPURenderPipelineDescriptor} descriptor - Render pipeline descriptor
+       * @returns {Promise<GPURenderPipeline>} Mock render pipeline promise
+       */
+      createRenderPipelineAsync: jest.fn((...args) => {
+        logCall(global.__WEBGPU_CALLS__, 'createRenderPipelineAsync', args);
+        return Promise.resolve({
+          destroy: jest.fn(),
+          getBindGroupLayout: jest.fn(() => ({})),
+        });
+      }),
       
       /**
        * Mock WebGPU createShaderModule method.

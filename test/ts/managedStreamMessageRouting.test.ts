@@ -402,6 +402,7 @@ describe("managed stream message routing", () => {
     streamSocket.onopen?.();
     store.dispatch({ type: "txSuite/requestPreview" });
 
+    let txSubscribe: any;
     await waitFor(() => {
       const messages = streamSocket.send.mock.calls.map(([message]) =>
         JSON.parse(message as string),
@@ -414,6 +415,27 @@ describe("managed stream message routing", () => {
       );
       expect(rxClose).toBeGreaterThanOrEqual(0);
       expect(txOpen).toBeGreaterThan(rxClose);
+      txSubscribe = messages[txOpen];
+    });
+
+    streamSocket.onmessage?.({
+      data: JSON.stringify({
+        type: "stream_subscribed",
+        subscriptionId: txSubscribe.subscriptionId,
+        sourceId: "hackrf-1",
+        mode: "tx",
+        streamEpoch: 1,
+        optionsRevision: 1,
+        state: "ready",
+        deliveryPolicy: "latest",
+        effectiveOptions: txSubscribe.options,
+      }),
+    } as MessageEvent);
+
+    await waitFor(() => {
+      const messages = streamSocket.send.mock.calls.map(([message]) =>
+        JSON.parse(message as string),
+      );
       expect(messages.some(
         (message) => message.type === "stream_request_frame" && message.stream.mode === "tx",
       )).toBe(true);

@@ -791,6 +791,7 @@ describe("resolveLiveSourceLifecycle", () => {
       reconnectAttempts: 0,
       maxReconnectAttempts: 5,
       isDevelopment: true,
+      backendRuntimePhase: "restarting",
       handoffPlaceholder,
     });
 
@@ -799,7 +800,7 @@ describe("resolveLiveSourceLifecycle", () => {
       placeholder: {
         kind: "loading",
         sourceLabel: "rtl-sdr-1",
-        message: "Hot reload in progress… reconnecting to the device stream.",
+        message: "The Rust backend is restarting and will reconnect shortly.",
       },
     });
   });
