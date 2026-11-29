@@ -561,29 +561,43 @@ describe("live Redux/source-mode stream harness", () => {
           sourceId: MOCK_TX_SOURCE_ID,
           txSettings: settings,
         });
+        reportTestProgress("preview-request-returned");
 
-        const preview = await harness.waitFor(
-          () => harness.snapshot(),
-          (value) => {
-            const frame = value.txPresentation;
-            const isCurrentStandbyPreview =
-              frame.frameStatus === "standby" && frame.isTxPreview;
-            const newerEpoch =
-              frame.streamEpoch !== null &&
-              frame.streamEpoch !== beforeFrame.streamEpoch;
-            const newerSequence =
-              frame.streamEpoch === beforeFrame.streamEpoch &&
-              frame.sequence !== null &&
-              frame.sequence > (beforeFrame.sequence ?? 0);
-            return (
-              frame.sourceId === MOCK_TX_SOURCE_ID &&
-              frame.sequence !== null &&
-              isCurrentStandbyPreview &&
-              (newerEpoch || newerSequence)
-            );
-          },
-          20_000,
-        );
+        const waitStartedAt = Date.now();
+        const heartbeat = setInterval(() => {
+          const frame = harness.snapshot().txPresentation;
+          reportTestProgress(
+            "preview-wait",
+            `elapsed=${Date.now() - waitStartedAt} status=${frame.frameStatus} preview=${frame.isTxPreview} epoch=${frame.streamEpoch} sequence=${frame.sequence}`,
+          );
+        }, 1_000);
+        let preview: ReturnType<typeof harness.snapshot>;
+        try {
+          preview = await harness.waitFor(
+            () => harness.snapshot(),
+            (value) => {
+              const frame = value.txPresentation;
+              const isCurrentStandbyPreview =
+                frame.frameStatus === "standby" && frame.isTxPreview;
+              const newerEpoch =
+                frame.streamEpoch !== null &&
+                frame.streamEpoch !== beforeFrame.streamEpoch;
+              const newerSequence =
+                frame.streamEpoch === beforeFrame.streamEpoch &&
+                frame.sequence !== null &&
+                frame.sequence > (beforeFrame.sequence ?? 0);
+              return (
+                frame.sourceId === MOCK_TX_SOURCE_ID &&
+                frame.sequence !== null &&
+                isCurrentStandbyPreview &&
+                (newerEpoch || newerSequence)
+              );
+            },
+            20_000,
+          );
+        } finally {
+          clearInterval(heartbeat);
+        }
         reportTestProgress(
           "preview-case-received",
           `epoch=${preview.txPresentation.streamEpoch} sequence=${preview.txPresentation.sequence}`,
