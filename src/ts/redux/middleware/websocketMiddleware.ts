@@ -645,12 +645,24 @@ export const getManagedStreamDebugSnapshot = () => ({
     subscribePending: managedRxSubscribePending,
     streamEpoch: managedRxSubscription?.streamEpoch ?? null,
     hasSubscription: managedRxSubscription !== null,
+    metrics: managedRxSourceId
+      ? sourceModeStreamManager?.getMetrics({
+          sourceId: managedRxSourceId,
+          mode: "rx",
+        }) ?? null
+      : null,
   },
   tx: {
     sourceId: managedTxSourceId,
     subscribePending: managedTxSubscribePending,
     streamEpoch: managedTxSubscription?.streamEpoch ?? null,
     hasSubscription: managedTxSubscription !== null,
+    metrics: managedTxSourceId
+      ? sourceModeStreamManager?.getMetrics({
+          sourceId: managedTxSourceId,
+          mode: "tx",
+        }) ?? null
+      : null,
   },
 });
 

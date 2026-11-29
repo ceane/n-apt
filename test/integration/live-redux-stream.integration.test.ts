@@ -4,6 +4,13 @@ import { createLiveReduxStreamHarness } from "./helpers/liveReduxStreamHarness";
 const MOCK_APT_SOURCE_ID = "mock-apt";
 const MOCK_TX_SOURCE_ID = "mock-tx";
 
+const reportTestProgress = (stage: string, detail = "") => {
+  const testName = expect.getState().currentTestName ?? "unknown test";
+  process.stdout.write(
+    `[live-redux-stream] ${stage}: ${testName}${detail ? ` ${detail}` : ""}\n`,
+  );
+};
+
 const waitForMockAptStreaming = async (
   harness: Awaited<ReturnType<typeof createLiveReduxStreamHarness>>,
 ) =>
@@ -72,7 +79,12 @@ describe("live Redux/source-mode stream harness", () => {
     await harness.quiesce();
   };
 
-  beforeEach(resetToBaseline);
+  beforeEach(async () => {
+    reportTestProgress("start");
+    await resetToBaseline();
+  });
+
+  afterEach(() => reportTestProgress("end"));
 
   test("loads both built-in mock sources on control-plane connect", async () => {
     const snapshot = harness.snapshot();
@@ -542,32 +554,52 @@ describe("live Redux/source-mode stream harness", () => {
 
     await fc.assert(
       fc.asyncProperty(previewCase, async (settings) => {
+        reportTestProgress("preview-request", JSON.stringify(settings));
         const beforeFrame = harness.snapshot().txPresentation;
         await harness.requestNextStandbyFrame({
           sourceId: MOCK_TX_SOURCE_ID,
           txSettings: settings,
         });
-        const preview = await harness.waitFor(
-          () => harness.snapshot(),
-          (value) => {
-            const frame = value.txPresentation;
-            const isCurrentStandbyPreview =
-              frame.frameStatus === "standby" && frame.isTxPreview;
-            const newerEpoch =
-              frame.streamEpoch !== null &&
-              frame.streamEpoch !== beforeFrame.streamEpoch;
-            const newerSequence =
-              frame.streamEpoch === beforeFrame.streamEpoch &&
-              frame.sequence !== null &&
-              frame.sequence > (beforeFrame.sequence ?? 0);
-            return (
-              frame.sourceId === MOCK_TX_SOURCE_ID &&
-              frame.sequence !== null &&
-              isCurrentStandbyPreview &&
-              (newerEpoch || newerSequence)
-            );
-          },
-          20_000,
+        reportTestProgress("preview-request-returned");
+        const waitStartedAt = Date.now();
+        const heartbeat = setInterval(() => {
+          const snapshot = harness.snapshot();
+          const frame = snapshot.txPresentation;
+          reportTestProgress(
+            "preview-wait",
+            `elapsed=${Date.now() - waitStartedAt} status=${frame.frameStatus} preview=${frame.isTxPreview} epoch=${frame.streamEpoch} sequence=${frame.sequence} metrics=${JSON.stringify(snapshot.managed.tx.metrics)}`,
+          );
+        }, 1_000);
+        let preview: ReturnType<typeof harness.snapshot>;
+        try {
+          preview = await harness.waitFor(
+            () => harness.snapshot(),
+            (value) => {
+              const frame = value.txPresentation;
+              const isCurrentStandbyPreview =
+                frame.frameStatus === "standby" && frame.isTxPreview;
+              const newerEpoch =
+                frame.streamEpoch !== null &&
+                frame.streamEpoch !== beforeFrame.streamEpoch;
+              const newerSequence =
+                frame.streamEpoch === beforeFrame.streamEpoch &&
+                frame.sequence !== null &&
+                frame.sequence > (beforeFrame.sequence ?? 0);
+              return (
+                frame.sourceId === MOCK_TX_SOURCE_ID &&
+                frame.sequence !== null &&
+                isCurrentStandbyPreview &&
+                (newerEpoch || newerSequence)
+              );
+            },
+            20_000,
+          );
+        } finally {
+          clearInterval(heartbeat);
+        }
+        reportTestProgress(
+          "preview-received",
+          `epoch=${preview.txPresentation.streamEpoch} sequence=${preview.txPresentation.sequence}`,
         );
 
         expect(preview.txPresentation.frameStatus).toBe("standby");
