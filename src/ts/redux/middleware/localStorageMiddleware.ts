@@ -74,6 +74,53 @@ const safeRemoveItem = (key: string): boolean => {
 const coldStartFrequencyRangeStorageKey = (sourceId: string): string =>
   `napt-cold-start-frequency-range-v1:${encodeURIComponent(sourceId)}`;
 
+const PERSIST_DEBOUNCE_MS = 500;
+const pendingPersistenceWrites = new Map<string, string>();
+let persistenceTimer: ReturnType<typeof setTimeout> | null = null;
+
+const flushPersistenceWrites = () => {
+  if (persistenceTimer !== null) {
+    clearTimeout(persistenceTimer);
+    persistenceTimer = null;
+  }
+  for (const [key, value] of pendingPersistenceWrites) safeSetItem(key, value);
+  pendingPersistenceWrites.clear();
+};
+
+const queuePersistenceWrite = (key: string, value: string) => {
+  pendingPersistenceWrites.set(key, value);
+  if (persistenceTimer !== null) clearTimeout(persistenceTimer);
+  persistenceTimer = setTimeout(flushPersistenceWrites, PERSIST_DEBOUNCE_MS);
+};
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", flushPersistenceWrites);
+}
+
+const getPersistedSpectrumSettings = (spectrumState: any) => ({
+  // Device-scoped Rx options are owned by the live stream. Persisting them in
+  // this global browser cache could replay stale acquisition settings before
+  // WebSocket hydration. Keep only subscriber-local presentation state here.
+  vizZoom: spectrumState.vizZoom,
+  maxVizZoom: spectrumState.maxVizZoom,
+  fftMinDb: spectrumState.fftMinDb,
+  fftMaxDb: spectrumState.fftMaxDb,
+  lastKnownRanges: spectrumState.lastKnownRanges,
+  useAppPpmCorrection: spectrumState.useAppPpmCorrection,
+  displayTemporalResolution: spectrumState.displayTemporalResolution,
+  txSampleRateHz: spectrumState.txSampleRateHz,
+  txIfftSize: spectrumState.txIfftSize,
+  txViewerSampleRateHz: spectrumState.txViewerSampleRateHz,
+  txViewerFftSize: spectrumState.txViewerFftSize,
+  txViewerFftFrameRate: spectrumState.txViewerFftFrameRate,
+  txViewerFftWindow: spectrumState.txViewerFftWindow,
+  txViewerTemporalResolution: spectrumState.txViewerTemporalResolution,
+  txViewerPowerScale: spectrumState.txViewerPowerScale,
+  txCenterFrequencyHz: spectrumState.txCenterFrequencyHz,
+  txPowerDbm: spectrumState.txPowerDbm,
+  txVgaGain: spectrumState.txVgaGain,
+});
+
 export const loadPersistedColdStartFrequencyRange = (
   sourceId?: string | null,
 ): { min: number; max: number } | null => {
@@ -186,7 +233,7 @@ const createLocalStorageMiddleware =
       (previousRange?.min !== frequencyRange.min ||
         previousRange?.max !== frequencyRange.max)
     ) {
-      safeSetItem(
+      queuePersistenceWrite(
         coldStartFrequencyRangeStorageKey(selectedSourceId),
         JSON.stringify(frequencyRange),
       );
@@ -208,35 +255,15 @@ const createLocalStorageMiddleware =
 
     // Handle SDR settings persistence
     if (action.type?.startsWith("spectrum/")) {
-      const spectrumState = state.spectrum;
-      const settingsData = {
-        // Device-scoped Rx options are owned by the live stream. Persisting
-        // them in this global browser cache lets a new subscriber replay a
-        // stale channel/range/settings bundle before WebSocket hydration.
-        // Keep only subscriber-local presentation state here.
-        // Subscriber-local mirror pan must not replay from a browser-global
-        // cache. A corrupt scroll session can persist -67 MHz offsets that
-        // flatline the spectrum on every reload until WebSocket hydration.
-        vizZoom: spectrumState.vizZoom,
-        maxVizZoom: spectrumState.maxVizZoom,
-        fftMinDb: spectrumState.fftMinDb,
-        fftMaxDb: spectrumState.fftMaxDb,
-        lastKnownRanges: spectrumState.lastKnownRanges,
-        useAppPpmCorrection: spectrumState.useAppPpmCorrection,
-        displayTemporalResolution: spectrumState.displayTemporalResolution,
-        txSampleRateHz: spectrumState.txSampleRateHz,
-        txIfftSize: spectrumState.txIfftSize,
-        txViewerSampleRateHz: spectrumState.txViewerSampleRateHz,
-        txViewerFftSize: spectrumState.txViewerFftSize,
-        txViewerFftFrameRate: spectrumState.txViewerFftFrameRate,
-        txViewerFftWindow: spectrumState.txViewerFftWindow,
-        txViewerTemporalResolution: spectrumState.txViewerTemporalResolution,
-        txViewerPowerScale: spectrumState.txViewerPowerScale,
-        txCenterFrequencyHz: spectrumState.txCenterFrequencyHz,
-        txPowerDbm: spectrumState.txPowerDbm,
-        txVgaGain: spectrumState.txVgaGain,
-      };
-      safeSetItem(STORAGE_KEYS.SDR_SETTINGS, JSON.stringify(settingsData));
+      const previousSettings = JSON.stringify(
+        getPersistedSpectrumSettings(previousState.spectrum),
+      );
+      const nextSettings = JSON.stringify(
+        getPersistedSpectrumSettings(state.spectrum),
+      );
+      if (previousSettings !== nextSettings) {
+        queuePersistenceWrite(STORAGE_KEYS.SDR_SETTINGS, nextSettings);
+      }
     }
 
     // Handle waterfall settings persistence

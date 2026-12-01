@@ -2793,6 +2793,8 @@ export function useSpectrumInteraction({
         containerRectRef.current || container.getBoundingClientRect();
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
+      const isOverVfo =
+        !fullPlotSelection && y >= rect.height - getVfoInteractionHeight();
 
       if (isPointInTxSlider(e.clientX, e.clientY, rect)) {
         e.preventDefault();
@@ -2897,8 +2899,6 @@ export function useSpectrumInteraction({
       // The complete VFO row is a pan surface. Keep the same hit target as
       // pointer drag so scrolling over the frequency numbers cannot fall
       // through to page scrolling or a different canvas interaction.
-      const isOverVfo =
-        !fullPlotSelection && y >= rect.height - getVfoInteractionHeight();
       const isOverPlotBody =
         x >= plot.left &&
         x <= plot.right &&
@@ -2947,11 +2947,8 @@ export function useSpectrumInteraction({
 
         // Scroll sensitivity: roughly 1 pixel per unit of delta. Native wheel
         // positive movement travels toward lower displayed frequencies.
-        const descendingNativeWheelAxis =
-          (hardwareSpectrumBounds?.max ?? 0) >= 1_000_000_000;
-        const freqChange =
-          (descendingNativeWheelAxis ? -1 : 1) * (deltaPx / width) * visualRange;
         const storedPan = vizPanOffsetRef?.current || 0;
+        const freqChange = -(deltaPx / width) * visualRange;
         let currentPan = storedPan;
         if (
           !allowNegativeFrequencies &&
@@ -3003,7 +3000,7 @@ export function useSpectrumInteraction({
           onVizPanChange &&
           vizPanOffsetRef
         ) {
-          // Scrolling down/right (delta > 0) shows higher frequencies -> increase pan
+          // Native downward scrolling (delta > 0) moves toward lower frequencies.
           let newPan = proposedPan;
 
           // Retune when the viewport outruns the acquisition (including a

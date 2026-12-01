@@ -15,7 +15,7 @@ import { FFTAndWaterfall } from "@n-apt/spectrum";
 import type { FFTCanvasHandle } from "@n-apt/spectrum/FFTCanvas";
 import { Button } from "@n-apt/ui/Button";
 import { useSnapshot } from "@n-apt/capture/public/useSnapshot";
-import { useStitchingLogic } from "@n-apt/spectrum/hooks/useStitchingLogic";
+import { useFilePlayback } from "@n-apt/spectrum/hooks/useFilePlayback";
 import { usePlaybackAnimation } from "@n-apt/capture/public/usePlaybackAnimation";
 import { useChannelManagement } from "@n-apt/spectrum/hooks/useChannelManagement";
 import { useSpectrumStore } from "@n-apt/spectrum/hooks/useSpectrumStore";
@@ -307,7 +307,7 @@ const FFTPlaybackCanvas = forwardRef<FFTCanvasHandle, FFTPlaybackCanvasProps>(
       setFrequencyRange,
       playIntegrityFailedFile,
       stitchFiles,
-    } = useStitchingLogic({
+    } = useFilePlayback({
       selectedFiles,
       stitchTrigger,
       stitchSourceSettings,
@@ -372,6 +372,21 @@ const FFTPlaybackCanvas = forwardRef<FFTCanvasHandle, FFTPlaybackCanvasProps>(
      * live-view data path in the WebSocket runtime → dataRef.current.
      */
     const fftCanvasDataRef = fileFrameRuntime.ref;
+    const playbackFftOptions = useMemo(() => {
+      const channel =
+        allChannelsRef.current[activeChannel] ?? allChannelsRef.current[0];
+      const metadata = workerMetadataMap.current[0]?.[1];
+      return {
+        fftSize: channel?.bins_per_frame ?? metadata?.fft_size ?? fftSize,
+        fftWindow: channel?.fft_window ?? metadata?.fft_window ?? "Rectangular",
+      };
+    }, [
+      activeChannel,
+      channelDataVersion,
+      allChannelsRef,
+      workerMetadataMap,
+      fftSize,
+    ]);
     const seededPlaybackKeyRef = useRef<string | null>(null);
     const playbackSeedKey = useMemo(
       () =>
@@ -399,7 +414,7 @@ const FFTPlaybackCanvas = forwardRef<FFTCanvasHandle, FFTPlaybackCanvasProps>(
         displayMode,
         precomputedFrames: precomputedFrames.current,
         channelData,
-        fftSize,
+        fftSize: playbackFftOptions.fftSize,
       });
       seededPlaybackKeyRef.current = playbackSeedKey;
       if (forwardedRef && "current" in forwardedRef) {
@@ -410,7 +425,7 @@ const FFTPlaybackCanvas = forwardRef<FFTCanvasHandle, FFTPlaybackCanvasProps>(
       allChannelsRef,
       displayMode,
       fftCanvasDataRef,
-      fftSize,
+      playbackFftOptions,
       forwardedRef,
       hasStitchedData,
       playbackSeedKey,
@@ -430,7 +445,7 @@ const FFTPlaybackCanvas = forwardRef<FFTCanvasHandle, FFTPlaybackCanvasProps>(
       hasStitchedData,
       isPaused,
       activeChannel,
-      fftSize,
+      fftSize: playbackFftOptions.fftSize,
       allChannelsRef,
       precomputedFrames,
       fftCanvasDataRef,
@@ -532,7 +547,7 @@ const FFTPlaybackCanvas = forwardRef<FFTCanvasHandle, FFTPlaybackCanvasProps>(
 
     // ── Clear when file selection actually changes ──
     // Null-initialized so the first run after mount never clears state that
-    // useStitchingLogic has just populated.
+    // useFilePlayback has just populated.
     const prevFileNamesKeyRef = useRef<string | null>(null);
 
     useEffect(() => {
@@ -795,6 +810,8 @@ const FFTPlaybackCanvas = forwardRef<FFTCanvasHandle, FFTPlaybackCanvasProps>(
               activeSignalArea="Stitched"
               isPaused={isPaused}
               snapshotGridPreference={snapshotGridPreference ?? true}
+              fftSize={playbackFftOptions.fftSize}
+              fftWindow={playbackFftOptions.fftWindow}
               displayTemporalResolution={displayTemporalResolution}
               vizZoom={vizZoom}
               vizZoomFloor={vizZoomFloor}
@@ -890,6 +907,7 @@ const FFTPlaybackCanvas = forwardRef<FFTCanvasHandle, FFTPlaybackCanvasProps>(
                   <DecryptionFallback
                     moduleName="File Processing"
                     errorType="vault"
+                    reloadTo="/?source=fileSelection"
                   />
                 </div>
               )

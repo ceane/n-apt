@@ -4,6 +4,7 @@ import {
   prepareSpectrumRenderData,
   resolveLiveSpectrumCoordinateModel,
   resolveLiveSpectrumPaintContract,
+  canReuseResidentSpectrumWhileWorkerPending,
   shouldClearSpectrumWaveformForRangeChange,
   resolveFrameTemporalWindow,
   resolveSpectrumWaveform,
@@ -12,6 +13,10 @@ import {
   updateTemporalWaveform,
 } from "@n-apt/spectrum/fft/frameProcessing";
 import { createFFTZoomProcessor } from "@n-apt/spectrum/utils/rendering/fftZoom";
+import {
+  shouldRepaintCachedSpectrumForViewportChange,
+  shouldReprocessSpectrumFrame,
+} from "@n-apt/spectrum/FFTCanvas";
 
 function createState() {
   return {
@@ -60,6 +65,77 @@ describe("updateTemporalWaveform", () => {
     expect(state.framePool[0]).toHaveLength(3);
     expect(result.activeCount).toBe(1);
     expect(Array.from(result.renderWaveform)).toEqual([5, 7, 9]);
+  });
+});
+
+describe("pending live spectrum presentation", () => {
+  const requestedViewRange = { min: 11_000_000, max: 14_200_000 };
+  const residentSourceRange = { min: 8_400_000, max: 11_600_000 };
+
+  it("repaints a covered resident spectrum during a pan while replacement FFT work is pending", () => {
+    expect(
+      shouldRepaintCachedSpectrumForViewportChange({
+        hasNewData: false,
+        shouldReprocessCurrentFrame: false,
+        hasCachedWaveform: true,
+        hasFullAcquisitionCoverage: true,
+        zoomChanged: false,
+        panChanged: true,
+      }),
+    ).toBe(true);
+  });
+
+  it("keeps the complete resident plot when the pending viewport is uncovered", () => {
+    const contract = resolveLiveSpectrumPaintContract({
+      requestedViewRange,
+      sourceFrequencyRange: residentSourceRange,
+      activeSampleRateHz: 3_200_000,
+      allowPendingLiveViewport: true,
+      zoom: 1,
+      panOffsetHz: 2_000_000,
+      mirrorEnabled: false,
+    });
+
+    expect(contract.sourceFrequencyRange).toEqual(residentSourceRange);
+    expect(contract.displayRange).toEqual(residentSourceRange);
+    expect(contract.zoom).toBe(1);
+  });
+
+  it("honors covered zoom while replacement FFT work is pending", () => {
+    const contract = resolveLiveSpectrumPaintContract({
+      requestedViewRange: residentSourceRange,
+      sourceFrequencyRange: residentSourceRange,
+      allowPendingLiveViewport: true,
+      zoom: 2,
+      panOffsetHz: 0,
+      mirrorEnabled: false,
+    });
+    expect(contract.zoom).toBe(2);
+    expect(contract.displayRange.max - contract.displayRange.min).toBe(1_600_000);
+  });
+
+  it("does not advance resident presentation across source, epoch, or TX/RX boundaries", () => {
+    const frame = (overrides: Record<string, unknown> = {}) => ({
+      source_id: "mock-apt",
+      stream_epoch: 4,
+      iq_data: new Uint8Array(32),
+      ...overrides,
+    });
+    expect(canReuseResidentSpectrumWhileWorkerPending(frame(), frame())).toBe(true);
+    expect(
+      canReuseResidentSpectrumWhileWorkerPending(frame(), frame({ stream_epoch: 5 })),
+    ).toBe(false);
+  });
+
+  it("does not reprocess a resident frame without a redraw or new data", () => {
+    expect(
+      shouldReprocessSpectrumFrame({
+        force: false,
+        currentFrame: { iq_data: new Uint8Array([128, 128]) },
+        hasNewData: false,
+        shouldReprocessCurrentFrame: false,
+      }),
+    ).toBe(false);
   });
 });
 
@@ -428,6 +504,26 @@ describe("resolveLiveSpectrumCoordinateModel", () => {
 });
 
 describe("resolveLiveSpectrumPaintContract", () => {
+  it("paints a narrow TX monitor frame on its own axis while the viewport is wider", () => {
+    const requestedViewRange = { min: 24_865_000, max: 31_135_000 };
+    const sourceFrequencyRange = { min: 25_814_000, max: 30_186_000 };
+    for (const isPaused of [false, true]) {
+      const contract = resolveLiveSpectrumPaintContract({
+        requestedViewRange,
+        sourceFrequencyRange,
+        activeSampleRateHz: 6_270_000,
+        isTxMonitorFrame: true,
+        isPaused,
+        zoom: 1,
+        panOffsetHz: 0,
+        mirrorEnabled: false,
+      });
+      expect(contract.paintViewportRange).toEqual(sourceFrequencyRange);
+      expect(contract.sourceFrequencyRange).toEqual(sourceFrequencyRange);
+      expect(contract.displayRange).toEqual(sourceFrequencyRange);
+    }
+  });
+
   const FLOOR = -120;
 
   it("re-bases a start-anchored redux pan onto the live CF ± fs/2 axis", () => {
@@ -453,10 +549,10 @@ describe("resolveLiveSpectrumPaintContract", () => {
     expect(contract.panOffsetHz).toBeCloseTo(0, 0);
   });
 
-  it("keeps a lagging live frame on its own axis instead of painting a gap", () => {
+  it("keeps a disjoint lagging live frame on its own axis", () => {
     const sourceFrequencyRange = { min: 26_000_000, max: 30_000_000 };
     const contract = resolveLiveSpectrumPaintContract({
-      requestedViewRange: { min: 24_000_000, max: 28_000_000 },
+      requestedViewRange: { min: 20_000_000, max: 24_000_000 },
       sourceFrequencyRange,
       zoom: 1,
       panOffsetHz: 0,
@@ -464,6 +560,57 @@ describe("resolveLiveSpectrumPaintContract", () => {
     });
 
     expect(contract.displayRange).toEqual(sourceFrequencyRange);
+    expect(contract.panOffsetHz).toBe(0);
+  });
+
+  it("reprojects a fully covered resident frame onto the requested live viewport", () => {
+    const requestedViewRange = { min: 160_000, max: 3_040_000 };
+    const sourceFrequencyRange = { min: 0, max: 3_200_000 };
+    const contract = resolveLiveSpectrumPaintContract({
+      requestedViewRange,
+      sourceFrequencyRange,
+      zoom: 1,
+      panOffsetHz: 0,
+      mirrorEnabled: true,
+      allowCoveredLiveViewport: true,
+    });
+
+    // Follow the requested view immediately because every displayed bin is
+    // already present in the cached acquisition.
+    expect(contract.paintViewportRange).toEqual(requestedViewRange);
+    expect(contract.sourceFrequencyRange).toEqual(sourceFrequencyRange);
+    expect(contract.displayRange).toEqual(requestedViewRange);
+  });
+
+  it("keeps a complete resident plot when the requested live view has a gap", () => {
+    const sourceFrequencyRange = { min: 0, max: 3_200_000 };
+    const contract = resolveLiveSpectrumPaintContract({
+      requestedViewRange: { min: 160_000, max: 3_360_000 },
+      sourceFrequencyRange,
+      zoom: 1,
+      panOffsetHz: 0,
+      mirrorEnabled: true,
+      allowCoveredLiveViewport: true,
+    });
+
+    expect(contract.paintViewportRange).toEqual(sourceFrequencyRange);
+    expect(contract.displayRange).toEqual(sourceFrequencyRange);
+  });
+
+  it("retains the resident plot for a transient zero-width viewport", () => {
+    const sourceFrequencyRange = { min: 8_400_000, max: 11_600_000 };
+    const contract = resolveLiveSpectrumPaintContract({
+      requestedViewRange: { min: 10_000_000, max: 10_000_000 },
+      sourceFrequencyRange,
+      zoom: 1,
+      panOffsetHz: 0,
+      mirrorEnabled: false,
+      allowPendingLiveViewport: true,
+    });
+
+    expect(contract.paintViewportRange).toEqual(sourceFrequencyRange);
+    expect(contract.displayRange).toEqual(sourceFrequencyRange);
+    expect(contract.zoom).toBe(1);
     expect(contract.panOffsetHz).toBe(0);
   });
 

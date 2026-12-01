@@ -3,10 +3,12 @@ import {
   makeFrame,
 } from "@n-apt/app/infrastructure/streams/multiplexedStreamTransport";
 import type { StreamKey } from "@n-apt/app/infrastructure/streams/sourceModeStreamManager";
-import { decryptPayloadBytes } from "@n-apt/crypto/webcrypto";
+import { decryptPayloadBytes, decryptBinaryPayload } from "@n-apt/crypto/webcrypto";
+import { browserPipelineMetrics } from "@n-apt/app/infrastructure/performance/pipelineMetrics";
 
 jest.mock("@n-apt/crypto/webcrypto", () => ({
   decryptPayloadBytes: jest.fn(),
+  decryptBinaryPayload: jest.fn(),
 }));
 
 describe("multiplexed stream transport", () => {
@@ -71,6 +73,143 @@ describe("multiplexed stream transport", () => {
     } as MessageEvent);
     expect(socket.send.mock.calls.map(([message]) => JSON.parse(message).type))
       .toEqual(["stream_subscribe", "stream_request_frame"]);
+    transport.dispose();
+  });
+
+  it("folds an options change into the initial subscribe while connecting", () => {
+    const socket = {
+      readyState: WebSocket.CONNECTING as number,
+      send: jest.fn(),
+      close: jest.fn(),
+      onopen: null as (() => void) | null,
+    };
+    const transport = createMultiplexedStreamTransport({
+      url: "ws://localhost/ws",
+      aesKey: {} as CryptoKey,
+      webSocketFactory: () => socket as unknown as WebSocket,
+    });
+    const stream: StreamKey = { sourceId: "mock-tx", mode: "tx" };
+    const subscription = transport.transportFactory(stream, () => undefined);
+    const options = {
+      mode: "tx" as const,
+      centerFrequencyHz: 137_100_000,
+      sampleRateHz: 3_200_000,
+      bandwidthHz: 1_000_000,
+      signal: "wifi",
+      powerDbm: -18,
+      ifftSize: 1024,
+    };
+    const updatedOptions = { ...options, centerFrequencyHz: 141_100_000 };
+    const command = {
+      scope: "subscriber" as const,
+      subscriptionId: "mock-tx-preview",
+      stream,
+    };
+
+    subscription.send({ type: "stream_subscribe", ...command, options });
+    subscription.send({
+      type: "stream_update_options",
+      ...command,
+      scope: "device",
+      options: updatedOptions,
+    });
+
+    expect(socket.send).not.toHaveBeenCalled();
+    socket.readyState = WebSocket.OPEN;
+    socket.onopen?.();
+    const messages = socket.send.mock.calls.map(([message]) =>
+      JSON.parse(message),
+    );
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({
+      type: "stream_subscribe",
+      options: updatedOptions,
+    });
+    transport.dispose();
+  });
+
+  it("updates an open but unacknowledged subscription without resubscribing", () => {
+    const socket = {
+      readyState: WebSocket.CONNECTING as number,
+      send: jest.fn(),
+      close: jest.fn(),
+      onopen: null as (() => void) | null,
+    };
+    const transport = createMultiplexedStreamTransport({
+      url: "ws://localhost/ws",
+      aesKey: {} as CryptoKey,
+      webSocketFactory: () => socket as unknown as WebSocket,
+    });
+    const stream: StreamKey = { sourceId: "mock-tx", mode: "tx" };
+    const subscription = transport.transportFactory(stream, () => undefined);
+    const options = {
+      mode: "tx" as const,
+      centerFrequencyHz: 137_100_000,
+      sampleRateHz: 3_200_000,
+      bandwidthHz: 1_000_000,
+      signal: "wifi",
+      powerDbm: -18,
+      ifftSize: 1024,
+    };
+    const updatedOptions = { ...options, centerFrequencyHz: 141_100_000 };
+    const command = {
+      scope: "subscriber" as const,
+      subscriptionId: "mock-tx-preview",
+      stream,
+    };
+
+    subscription.send({ type: "stream_subscribe", ...command, options });
+    socket.readyState = WebSocket.OPEN;
+    socket.onopen?.();
+    subscription.send({
+      type: "stream_update_options",
+      ...command,
+      scope: "device",
+      options: updatedOptions,
+    });
+
+    const messages = socket.send.mock.calls.map(([message]) =>
+      JSON.parse(message),
+    );
+    expect(messages.map((message) => message.type)).toEqual([
+      "stream_subscribe",
+      "stream_update_options",
+    ]);
+    expect(messages[1]).toMatchObject({ options: updatedOptions });
+    transport.dispose();
+  });
+
+  it("sends a paused startup frame request after the socket opens", () => {
+    const socket = {
+      readyState: WebSocket.CONNECTING as number,
+      send: jest.fn(),
+      close: jest.fn(),
+      onopen: null as (() => void) | null,
+    };
+    const transport = createMultiplexedStreamTransport({
+      url: "ws://localhost/ws",
+      aesKey: {} as CryptoKey,
+      webSocketFactory: () => socket as unknown as WebSocket,
+    });
+    const stream = { sourceId: "rtl-sdr-v4", mode: "rx" } as const;
+    const connection = transport.transportFactory(stream, () => undefined);
+    const subscriber = { scope: "subscriber", subscriptionId: "rtl", stream } as const;
+    connection.send({
+      ...subscriber,
+      type: "stream_subscribe",
+      options: { mode: "rx", centerFrequencyHz: 27_235_000, sampleRateHz: 3_200_000, fftSize: 2048 },
+    });
+    connection.send({ ...subscriber, type: "stream_set_paused", paused: true });
+    connection.send({ ...subscriber, type: "stream_request_frame" });
+
+    expect(socket.send).not.toHaveBeenCalled();
+    socket.readyState = WebSocket.OPEN;
+    socket.onopen?.();
+    expect(socket.send.mock.calls.map(([value]) => JSON.parse(value).type)).toEqual([
+      "stream_subscribe",
+      "stream_set_paused",
+      "stream_request_frame",
+    ]);
     transport.dispose();
   });
 
@@ -156,6 +295,26 @@ describe("multiplexed stream transport", () => {
     expect(event.type).toBe("stream_frame");
     if (event.type !== "stream_frame") throw new Error("expected frame");
     expect(event.frame).toMatchObject({ frame_status: "receiving", is_fresh: false });
+  });
+
+  it("decodes binary IQ and authenticates its metadata as additional data", async () => {
+    const events: any[] = [];
+    const socket: any = { readyState: WebSocket.OPEN, send: jest.fn(), close: jest.fn() };
+    const transport = createMultiplexedStreamTransport({ url: "ws://localhost/ws", aesKey: {} as CryptoKey,
+      webSocketFactory: () => socket });
+    transport.transportFactory({ sourceId: "source-a", mode: "rx" }, event => events.push(event));
+    const metadata = new TextEncoder().encode(JSON.stringify({ type: "stream_frame", sourceId: "source-a", mode: "rx",
+      streamEpoch: 1, optionsRevision: 1, sequence: 1, sampleRateHz: 3200000 }));
+    const bytes = new Uint8Array(8 + metadata.length + 30);
+    bytes.set([78, 65, 80, 83]);
+    new DataView(bytes.buffer).setUint32(4, metadata.length, true);
+    bytes.set(metadata, 8);
+    (decryptBinaryPayload as jest.Mock).mockResolvedValueOnce(Uint8Array.from([128, 129]));
+    socket.onmessage({ data: bytes.buffer });
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(decryptBinaryPayload).toHaveBeenCalledWith(expect.anything(), bytes.subarray(8 + metadata.length), bytes.buffer.slice(0, 8 + metadata.length));
+    expect(events.find(event => event.type === "stream_frame")?.iqData).toEqual(Uint8Array.from([128, 129]));
+    transport.dispose();
   });
 
   it("uses one socket for independent source/mode subscriptions", () => {
@@ -311,6 +470,38 @@ describe("multiplexed stream transport", () => {
       }),
     );
     transport.dispose();
+  });
+
+  it("accepts a new stream revision after reconnect and ignores old decryptions", async () => {
+    jest.useFakeTimers();
+    const sockets: any[] = [];
+    const events: any[] = [];
+    let finishOld!: (bytes: Uint8Array) => void;
+    (decryptPayloadBytes as jest.Mock)
+      .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }))
+      .mockResolvedValue(Uint8Array.from([3, 4]));
+    const transport = createMultiplexedStreamTransport({
+      url: "ws://localhost/ws", aesKey: {} as CryptoKey, reconnectDelayMs: 10,
+      webSocketFactory: () => {
+        const socket = { readyState: WebSocket.OPEN, send: jest.fn(), close: jest.fn() };
+        sockets.push(socket);
+        return socket as unknown as WebSocket;
+      },
+    });
+    transport.transportFactory({ sourceId: "source-a", mode: "rx" }, event => events.push(event));
+    const receive = (socket: any, message: any) => socket.onmessage({ data: JSON.stringify({ sourceId: "source-a", mode: "rx", ...message }) });
+    receive(sockets[0], { type: "stream_subscribed", streamEpoch: 1, optionsRevision: 5, deliveryPolicy: "latest" });
+    receive(sockets[0], { type: "stream_frame", streamEpoch: 1, optionsRevision: 5, sequence: 1, iqData: "old" });
+    sockets[0].onclose();
+    jest.advanceTimersByTime(10);
+    sockets[1].onopen();
+    receive(sockets[1], { type: "stream_subscribed", streamEpoch: 2, optionsRevision: 1, deliveryPolicy: "latest" });
+    receive(sockets[1], { type: "stream_frame", streamEpoch: 2, optionsRevision: 1, sequence: 1, iqData: "new" });
+    finishOld(Uint8Array.from([1, 2]));
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(events.filter(event => event.type === "stream_frame").map(event => event.streamEpoch)).toEqual([2]);
+    transport.dispose();
+    jest.useRealTimers();
   });
 
   it("restores desired subscriptions after reconnect", () => {
@@ -485,6 +676,7 @@ describe("multiplexed stream transport", () => {
   });
 
   it("coalesces slow latest-frame decryption to the newest pending frame", async () => {
+    const replacements = jest.spyOn(browserPipelineMetrics, "frameReplaced");
     let releaseDecrypt: (() => void) | null = null;
     const decryptStarted = jest.fn();
     (decryptPayloadBytes as jest.Mock).mockImplementation(
@@ -584,7 +776,9 @@ describe("multiplexed stream transport", () => {
       "3",
     ]);
     expect(events.map((event) => event.sequence)).toEqual([1, 3]);
+    expect(replacements).toHaveBeenCalledTimes(1);
     transport.dispose();
+    replacements.mockRestore();
   });
 
   it("keeps every frame on the lossless delivery path", async () => {

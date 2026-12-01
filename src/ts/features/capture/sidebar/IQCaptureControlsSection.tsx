@@ -32,6 +32,7 @@ import {
   MapPin,
   PanelLeftDashed,
   Scan,
+  ShieldCheck,
   Trash2,
 } from "lucide-react";
 import {
@@ -39,6 +40,7 @@ import {
   Collapsible,
   ChannelsSelector,
 } from "@n-apt/ui";
+import { RowContainer } from "@n-apt/ui/Row";
 import { RadioTabs } from "@n-apt/ui/RadioTabs";
 import {
   CheckboxSwitch as ToggleSwitch,
@@ -78,7 +80,10 @@ const FidoEnrollmentBadge = styled.span`
   color: ${(props) => props.theme.success || "#22c55e"};
   font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0;
+  line-height: 1;
+  text-transform: none;
+  vertical-align: middle;
   white-space: nowrap;
 `;
 
@@ -288,6 +293,53 @@ const FidoVaultControls = styled.div`
   width: 100%;
 `;
 
+const EncryptionSettingsGroup = styled.div`
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  overflow: hidden;
+  border: 1px solid
+    ${(props) =>
+      props.theme.mode === "light"
+        ? props.theme.borderHover
+        : props.theme.border};
+  border-radius: 6px;
+  background: ${(props) =>
+    props.theme.mode === "light"
+      ? props.theme.primaryAnchor
+      : props.theme.surface};
+
+  ${RowContainer} {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    padding: 8px 0;
+
+    & + ${RowContainer} {
+      position: relative;
+      border-top: 1px solid ${(props) => props.theme.border};
+      background: color-mix(in srgb, ${(props) => props.theme.surface} 92%, black);
+
+      &::before {
+        position: absolute;
+        top: 8px;
+        bottom: 8px;
+        left: 10px;
+        width: 2px;
+        border-radius: 2px;
+        background: ${(props) => props.theme.textSecondary};
+        opacity: 0.35;
+        content: "";
+      }
+
+      > div:first-child {
+        padding-left: 22px;
+      }
+    }
+  }
+`;
+
 const FidoVaultUnlockButton = styled.button`
   max-width: 100%;
   padding: 6px 8px;
@@ -310,6 +362,15 @@ const FidoVaultHint = styled.span`
   font-size: 10px;
   line-height: 1.35;
   text-align: right;
+`;
+
+const FidoVaultStatus = styled.span`
+  padding: 2px 5px;
+  border: 1px solid ${(props) => props.theme.border};
+  border-radius: 4px;
+  color: ${(props) => props.theme.textSecondary};
+  font: 9px ${(props) => props.theme.typography.mono};
+  white-space: nowrap;
 `;
 
 const FidoVaultDialog = styled.dialog`
@@ -481,13 +542,12 @@ const InfoCardTitle = styled.div`
 `;
 
 const CaptureAvailableDot = styled.span`
-  display: inline-block;
+  display: block;
   width: 12px;
   height: 12px;
-  margin-left: 7px;
+  flex: 0 0 12px;
   border-radius: 50%;
   background: ${(props) => props.theme.primary};
-  vertical-align: middle;
 `;
 
 const InfoRow = styled.div`
@@ -583,6 +643,12 @@ const DownloadsHeader = styled.div`
   display: flex;
   justify-content: space-between;
   align-items: center;
+`;
+
+const DownloadsHeaderActions = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 8px;
 `;
 
 const DestinationControls = styled.div`
@@ -809,6 +875,7 @@ export const IQCaptureControlsSection: React.FC<
   const [captureDestination, setCaptureDestination] = React.useState<CaptureDestinationId>(
     loadCaptureDestinationPreference,
   );
+  const [increasedProtection, setIncreasedProtection] = React.useState(false);
   const [captureFolderName, setCaptureFolderName] = React.useState("");
   const folderPickerAvailable = getCaptureDirectoryPicker() !== null;
   const [destinationMenuOpen, setDestinationMenuOpen] = React.useState(false);
@@ -826,6 +893,18 @@ export const IQCaptureControlsSection: React.FC<
   const [savedCollapsibleOpen] = React.useState(loadIqCaptureOpenState);
   const initialCaptureDestination = React.useRef(captureDestination).current;
   const autoSavedJobs = React.useRef(new Set<string>());
+
+  const captureUsesFidoVault = captureFileType !== ".wav" && captureFidoVault;
+  const captureIsEncrypted =
+    captureFileType === ".napt" ||
+    captureUsesFidoVault ||
+    (captureFileType === ".iq" && captureEncrypted);
+
+  React.useEffect(() => {
+    setIncreasedProtection(
+      captureIsEncrypted && captureDestination === "huggingface",
+    );
+  }, [captureDestination, captureIsEncrypted]);
 
   React.useEffect(() => {
     let active = true;
@@ -914,23 +993,13 @@ export const IQCaptureControlsSection: React.FC<
     if (fidoDialogMode === "enroll") {
       setFidoDialogPending(false);
       if (isAuthenticated) {
-        onCaptureEncryptedChange(true);
         onCaptureFidoVaultChange?.(true);
       }
-      dispatch(addNotification({
-        id: `fido-vault-enrolled-${Date.now()}`,
-        type: "success",
-        title: "FIDO security key enrolled",
-        message: isAuthenticated
-          ? "FIDO vault encryption is enabled for this capture."
-          : "Sign in and unlock the FIDO vault before capturing.",
-        duration: 6000,
-      }));
       setFidoEnrollmentPassword("");
       setFidoDialogMode(null);
       setFidoDialogError(null);
     }
-  }, [dispatch, fidoDialogMode, fidoVaultUnlocked, hasFidoSecurityKey, isAuthenticated, onCaptureEncryptedChange, onCaptureFidoVaultChange]);
+  }, [dispatch, fidoDialogMode, fidoVaultUnlocked, hasFidoSecurityKey, isAuthenticated, onCaptureFidoVaultChange]);
 
   const openFidoDialog = (mode: "enroll" | "unlock") => {
     setFidoDialogError(null);
@@ -950,7 +1019,6 @@ export const IQCaptureControlsSection: React.FC<
       openFidoDialog("unlock");
       return;
     }
-    onCaptureEncryptedChange(true);
     onCaptureFidoVaultChange?.(true);
   };
 
@@ -969,15 +1037,7 @@ export const IQCaptureControlsSection: React.FC<
     const unlocked = await handleFidoKeyAuth();
     setFidoDialogPending(false);
     if (unlocked) {
-      onCaptureEncryptedChange(true);
       onCaptureFidoVaultChange?.(true);
-      dispatch(addNotification({
-        id: `fido-vault-unlocked-${Date.now()}`,
-        type: "success",
-        title: "FIDO vault unlocked",
-        message: "FIDO vault encryption is enabled for this capture.",
-        duration: 6000,
-      }));
       setFidoDialogMode(null);
       setFidoDialogError(null);
     } else {
@@ -1032,6 +1092,9 @@ export const IQCaptureControlsSection: React.FC<
 
   const updateCaptureDestination = (destination: CaptureDestinationId) => {
     setCaptureDestination(destination);
+    if (destination === "huggingface" && captureIsEncrypted) {
+      setIncreasedProtection(true);
+    }
     setDestinationMessage("");
     try {
       window.localStorage.setItem(CAPTURE_DESTINATION_STORAGE_KEY, destination);
@@ -1099,6 +1162,7 @@ export const IQCaptureControlsSection: React.FC<
         const query = new URLSearchParams({
           token: sessionToken ?? "",
           jobId: download.jobId,
+          increasedProtection: String(captureIsEncrypted && increasedProtection),
         });
         const response = await fetch(
           `/api/capture/save/aspect?${query.toString()}`,
@@ -1107,12 +1171,19 @@ export const IQCaptureControlsSection: React.FC<
         const body = (await response.json().catch(() => ({}))) as {
           error?: string;
           files?: string[];
+          increasedProtection?: boolean;
         };
         if (!response.ok) {
           throw new Error(body.error || `Aspect save failed: HTTP ${response.status}`);
         }
+        const protectionMessage =
+          body.increasedProtection === undefined
+            ? ""
+            : body.increasedProtection
+              ? " with increased protection"
+              : " without increased protection";
         setDestinationMessage(
-          `Saved ${body.files?.join(", ") || filename} to Aspect.`,
+          `Saved ${body.files?.join(", ") || filename} to Aspect${protectionMessage}.`,
         );
         return;
       }
@@ -1122,6 +1193,7 @@ export const IQCaptureControlsSection: React.FC<
           token: sessionToken ?? "",
           jobId: download.jobId,
           section: huggingFaceSection,
+          increasedProtection: String(captureIsEncrypted && increasedProtection),
         });
         const response = await fetch(
           `/api/capture/save/huggingface?${query.toString()}`,
@@ -1137,8 +1209,8 @@ export const IQCaptureControlsSection: React.FC<
         }
         setDestinationMessage(
           body.increasedProtection === false
-            ? `Saved FIDO-vault encrypted ${body.files?.join(", ") || filename} to Hugging Face. Increased protection was not applied.`
-            : `Saved encrypted ${body.files?.join(", ") || filename} to Hugging Face.`,
+            ? `Saved ${body.files?.join(", ") || filename} to Hugging Face without increased protection.`
+            : `Saved ${body.files?.join(", ") || filename} to Hugging Face with increased protection.`,
         );
         return;
       }
@@ -1394,12 +1466,27 @@ export const IQCaptureControlsSection: React.FC<
       autoSavedJobs.current.add(download.jobId);
       void saveCaptureToDestination(download);
     }
-  }, [captureStatus, captureDestination, sessionToken]);
+  }, [captureStatus, captureDestination, sessionToken, captureIsEncrypted, increasedProtection]);
 
   const clearPersistedDownloads = () => {
     setPersistedDownloads([]);
     persistCaptureDownloads([]);
-    onClearStatus();
+    setDestinationMessage("");
+    if (
+      captureStatus?.status !== "started" &&
+      captureStatus?.status !== "progress"
+    ) {
+      onClearStatus();
+    }
+  };
+
+  const downloadAllCaptures = () => {
+    for (const download of persistedDownloads) {
+      const url = buildSafeDownloadUrl(download.downloadUrl, sessionToken);
+      if (url) {
+        triggerBrowserDownload(url, safeDownloadFilename(download.filename));
+      }
+    }
   };
 
   // Calculate capture range span to determine appropriate mode
@@ -1457,7 +1544,6 @@ export const IQCaptureControlsSection: React.FC<
           : "Idle";
   const hasSelectedCaptureAreas = activeCaptureAreas.length > 0;
   const isCaptureActive = captureStatus?.status === "started";
-  const captureUsesFidoVault = captureFileType !== ".wav" && captureFidoVault;
   const encryptionLocked =
     captureFileType === ".napt" || captureFileType === ".wav" || captureUsesFidoVault;
   const fidoVaultUnavailable =
@@ -1600,36 +1686,36 @@ export const IQCaptureControlsSection: React.FC<
         </SettingSelect>
       </Row>
 
-      <Row
-        label={<IconLabel icon={LockKeyhole} text="Encrypted (AES-256-GCM)" />}
-      >
-        <ToggleSwitch
-          $disabled={encryptionLocked}
+      <EncryptionSettingsGroup>
+        <Row
+          label={<IconLabel icon={LockKeyhole} text="Encrypted (AES-256-GCM)" />}
+          tooltipTitle="Default encryption"
+          tooltip="Encrypt the capture with the default AES-256-GCM key. Select FIDO vault encryption below to use the key unlocked by your security key instead."
         >
-          <ToggleSwitchInput
-            type="checkbox"
-            aria-label="Encrypt capture with AES-256-GCM"
-            checked={
-              captureUsesFidoVault ||
-              (!isMockSource &&
-                (captureFileType === ".napt" ||
-                  (captureFileType === ".iq" && captureEncrypted)))
-            }
-            disabled={encryptionLocked}
-            onChange={(e) => onCaptureEncryptedChange(e.target.checked)}
-          />
-          <ToggleSwitchSlider
-            $disabled={encryptionLocked}
-          />
-        </ToggleSwitch>
-      </Row>
+          <ToggleSwitch $disabled={captureFileType === ".wav" || captureFileType === ".napt"}>
+            <ToggleSwitchInput
+              type="checkbox"
+              aria-label="Encrypt capture with AES-256-GCM"
+              checked={
+                captureFileType === ".napt" ||
+                (captureFileType === ".iq" && captureEncrypted)
+              }
+              disabled={captureFileType === ".wav" || captureFileType === ".napt"}
+              onChange={(e) => onCaptureEncryptedChange(e.target.checked)}
+            />
+            <ToggleSwitchSlider $disabled={captureFileType === ".wav" || captureFileType === ".napt"} />
+          </ToggleSwitch>
+        </Row>
 
-      <Row
-        label={<IconLabel icon={LockKeyhole} text="FIDO vault encryption" />}
-        tooltipTitle="FIDO-unlocked capture vault"
-        tooltip="Encrypt this .iq or .napt capture with the vault key unlocked by your FIDO security key or recovery password. Batch decryption uses the recovery wrapper. Redis Increased protection salts are not used."
-      >
-        <FidoVaultControls>
+        <Row
+          label={<IconLabel icon={KeyRound} text="with FIDO security key" />}
+          tooltipTitle="Encrypt with FIDO security key"
+          tooltip="Use your enrolled FIDO security key to encrypt this capture. Unlock the key before capturing. FIDO-encrypted captures can also be decrypted with your recovery password."
+        >
+          <FidoVaultControls>
+          {hasFidoSecurityKey && (
+            <FidoVaultStatus>FIDO KEY ENROLLED</FidoVaultStatus>
+          )}
           {!hasFidoSecurityKey && (
             <>
               <FidoVaultHint>
@@ -1648,9 +1734,6 @@ export const IQCaptureControlsSection: React.FC<
               FIDO security key enrolled. Vault locked. Plug in your key and tap it when the browser asks.
             </FidoVaultHint>
           )}
-          {hasFidoSecurityKey && isAuthenticated && fidoVaultUnlocked && (
-            <FidoVaultHint>FIDO security key enrolled. Vault unlocked and ready for capture.</FidoVaultHint>
-          )}
           {hasFidoSecurityKey && isAuthenticated && !fidoVaultUnlocked && (
             <FidoVaultUnlockButton type="button" onClick={() => openFidoDialog("unlock")}>
               {fidoVaultUnlocked ? "Verify key and enable FIDO encryption" : "Unlock with FIDO security key"}
@@ -1666,8 +1749,31 @@ export const IQCaptureControlsSection: React.FC<
             />
             <ToggleSwitchSlider $disabled={captureFileType === ".wav" || !isAuthenticated} />
           </ToggleSwitch>
-        </FidoVaultControls>
-      </Row>
+          </FidoVaultControls>
+        </Row>
+
+        {(captureDestination === "aspect" || captureDestination === "huggingface") && (
+          <Row
+            label={<IconLabel icon={ShieldCheck} text="Increased protection" />}
+            tooltipTitle="Per-capture protection"
+            tooltip={captureIsEncrypted
+              ? "Optionally encrypt the exported copy with a unique per-capture salt stored only in Redis. Keep Redis backups; without the matching record the protected copy cannot be decrypted. Hugging Face exports enable this by default."
+              : "Turn on capture encryption to use increased protection for exported copies."}
+          >
+            <ToggleSwitch>
+              <ToggleSwitchInput
+                type="checkbox"
+                checked={captureIsEncrypted && increasedProtection}
+                onChange={(event) =>
+                  setIncreasedProtection(event.target.checked && captureIsEncrypted)
+                }
+                aria-label="Use increased protection for exported capture"
+              />
+              <ToggleSwitchSlider />
+            </ToggleSwitch>
+          </Row>
+        )}
+      </EncryptionSettingsGroup>
 
       <FidoVaultDialog
         ref={fidoDialogRef}
@@ -1756,21 +1862,6 @@ export const IQCaptureControlsSection: React.FC<
           </>
         )}
       </FidoVaultDialog>
-
-      {(captureDestination === "aspect" || captureDestination === "huggingface") && (
-        <Row
-          label={<IconLabel icon={LockKeyhole} text="Increased protection" />}
-          tooltipTitle="Per-capture protection"
-          tooltip={captureUsesFidoVault
-            ? "Disabled for FIDO vault captures. They use the FIDO vault key and do not use a Redis protection salt."
-            : "Online copies are encrypted with a unique per-capture salt stored only in Redis. Keep Redis backups; without the matching record the protected copy cannot be decrypted."}
-        >
-          <ToggleSwitch $disabled>
-            <ToggleSwitchInput type="checkbox" checked={!captureUsesFidoVault} disabled readOnly />
-            <ToggleSwitchSlider $disabled />
-          </ToggleSwitch>
-        </Row>
-      )}
 
       <Row
         label={<IconLabel icon={MapPin} text="Geolocation" />}
@@ -1932,12 +2023,22 @@ export const IQCaptureControlsSection: React.FC<
       <StatusDownloadsCard>
         <DownloadsHeader>
           <InfoCardTitle>Downloads</InfoCardTitle>
-          <ClearStatusButton
-            onClick={clearPersistedDownloads}
-            title="Clear capture status"
-          >
-            <Trash2 size={12} /> Clear
-          </ClearStatusButton>
+          <DownloadsHeaderActions>
+            {persistedDownloads.length > 0 && isAuthenticated && (
+              <ClearStatusButton
+                onClick={downloadAllCaptures}
+                title="Download all saved captures"
+              >
+                <Download size={12} /> Download All
+              </ClearStatusButton>
+            )}
+            <ClearStatusButton
+              onClick={clearPersistedDownloads}
+              title="Clear capture status"
+            >
+              <Trash2 size={12} /> Clear
+            </ClearStatusButton>
+          </DownloadsHeaderActions>
         </DownloadsHeader>
         {destinationMessage && (
           <DestinationHint role="status">{destinationMessage}</DestinationHint>
@@ -2020,13 +2121,15 @@ export const IQCaptureControlsSection: React.FC<
               {hasFidoSecurityKey && (
                 <FidoEnrollmentBadge title="FIDO security key already enrolled">
                   <BadgeCheck size={12} aria-hidden="true" />
-                  FIDO KEY ENROLLED
+                  FIDO enrolled
                 </FidoEnrollmentBadge>
               )}
-              {persistedDownloads.length > 0 && (
-                <CaptureAvailableDot title="Saved captures available" />
-              )}
             </>
+          }
+          endAdornment={
+            persistedDownloads.length > 0 ? (
+              <CaptureAvailableDot title="Saved captures available" />
+            ) : undefined
           }
           defaultOpen={savedCollapsibleOpen ?? defaultOpen}
           open={open ?? savedCollapsibleOpen}

@@ -24,7 +24,7 @@ describe("managed Tx subscription pause state", () => {
     iq_data: new Uint8Array([128, 129]),
   });
 
-  it("preserves an explicit standby preview when source status is stale", () => {
+  it("preserves an explicit standby preview", () => {
     const previewFrame = {
       ...txFrame(137_100_000, 3_200_000),
       frame_status: "standby" as const,
@@ -35,13 +35,21 @@ describe("managed Tx subscription pause state", () => {
       normalizeManagedStreamFrame({
         frame: previewFrame,
         mode: "tx",
-        sourceStatus: "transmitting",
       }),
     ).toMatchObject({
       frame_status: "standby",
       is_tx_preview: true,
       is_mock_tx_preview: true,
     });
+  });
+
+  it("rejects receiving frames on Tx and preserves tagged live Tx", () => {
+    const receiving = { ...txFrame(13_875_000, 18_250_000), frame_status: "receiving" as const };
+    const transmitting = { ...receiving, frame_status: "transmitting" as const };
+
+    expect(normalizeManagedStreamFrame({ frame: receiving, mode: "tx" })).toBeNull();
+    expect(normalizeManagedStreamFrame({ frame: transmitting, mode: "rx" })).toBeNull();
+    expect(normalizeManagedStreamFrame({ frame: transmitting, mode: "tx" })).toBe(transmitting);
   });
 
   it("keeps the Tx carrier separate from the monitor viewport", () => {
@@ -101,6 +109,65 @@ describe("managed Tx subscription pause state", () => {
 
     expect(afterRxRetune.viewCenterHz).toBe(first.viewCenterHz);
     expect(afterRxRetune.viewSampleRateHz).toBe(first.viewSampleRateHz);
+  });
+
+  it("keeps a physical Tx monitor wide enough after a power update", () => {
+    const state = {
+      spectrum: {
+        txCenterFrequencyHz: 27_235_000,
+        txSampleRateHz: 6_270_000,
+        txViewerSampleRateHz: 3_200_000,
+        frequencyRange: { min: 24_100_000, max: 30_370_000 },
+        txPowerDbm: -12,
+      },
+      websocket: {
+        activeSourceId: "hackrf_one-123",
+        sourceStatuses: { "hackrf_one-123": "transmitting" },
+        sources: [
+          {
+            id: "hackrf_one-123",
+            kind: "hackrf_one",
+            capability: "tx_rx",
+            status: "transmitting",
+            sdr: { max_sample_rate: 20_000_000 },
+          },
+        ],
+      },
+    };
+
+    expect(buildManagedTxOptions(state)).toMatchObject({
+      sampleRateHz: 6_270_000,
+      bandwidthHz: 6_270_000,
+      viewSampleRateHz: 6_270_000,
+    });
+  });
+
+  it("uses the selected Mock Tx viewport instead of a stale global viewer rate", () => {
+    const state = {
+      spectrum: {
+        txCenterFrequencyHz: 27_235_000,
+        txSampleRateHz: 6_270_000,
+        txViewerSampleRateHz: 3_200_000,
+        sourceViewFrequencyRanges: {
+          "mock-tx": { min: 24_100_000, max: 30_370_000 },
+        },
+        txPowerDbm: -12,
+      },
+      websocket: {
+        activeSourceId: "mock-tx",
+        sourceStatuses: { "mock-tx": "transmitting" },
+        sources: [
+          {
+            id: "mock-tx",
+            kind: "mock_tx",
+            capability: "tx",
+            status: "transmitting",
+          },
+        ],
+      },
+    };
+
+    expect(buildManagedTxOptions(state).viewSampleRateHz).toBe(6_270_000);
   });
 
   it("does not let the waveform rate become the Mock Tx monitor rate", () => {
@@ -273,14 +340,12 @@ describe("managed Tx subscription pause state", () => {
     expect(
       shouldRejectManagedTxFrameForPreview({
         frame: mismatchedPreviewFrame,
-        sourceStatus: "standby",
         previewOptions: options,
       }),
     ).toBe(true);
     expect(
       shouldRejectManagedTxFrameForPreview({
         frame: mismatchedLiveFrame,
-        sourceStatus: "standby",
         previewOptions: options,
       }),
     ).toBe(false);

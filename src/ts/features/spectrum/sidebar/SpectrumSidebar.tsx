@@ -121,6 +121,7 @@ import {
   isRtlSdrDevice,
   isHackrfDevice,
   resolveCaptureAcquisitionMode,
+  resolveLiveOnscreenFrequencyRange,
   resolveMockTxMonitorSampleRateHz,
   resolveMockTxMonitorSampleRateOptions,
 } from "@n-apt/app/infrastructure/io/sdrSampleRateGuards";
@@ -767,6 +768,17 @@ export const SpectrumSidebar: React.FC<SpectrumSidebarProps> = ({
       null
     );
   }, [activeSignalArea, channelFramesToUse]);
+  // Frames carry the rate the backend actually used for the samples. Backend
+  // settings can still advertise a requested rate that never reached the
+  // hardware (for example after a hot-plug reset); reconciliation must follow
+  // the frames, which are also what the canvas paints.
+  const acceptedFrameSampleRateHz = useMemo(() => {
+    const rate = (activeFrameForArea as { sample_rate?: unknown } | null)
+      ?.sample_rate;
+    return typeof rate === "number" && Number.isFinite(rate) && rate > 0
+      ? rate
+      : null;
+  }, [activeFrameForArea]);
   const txHopType = useAppSelector(
     (state) => state.spectrum.txHopType ?? "range",
   );
@@ -1406,6 +1418,11 @@ export const SpectrumSidebar: React.FC<SpectrumSidebarProps> = ({
         ? (sourceViewFrequencyRanges?.[selectedSourceId] ?? frequencyRange)
         : frequencyRange,
     sampleRateHz: sampleRateHzForSignalDisplay,
+    deviceSampleRateHz:
+      acceptedFrameSampleRateHz ??
+      sampleRateHzEffective ??
+      liveSdrSettingsToUse?.sample_rate ??
+      null,
     fftSize: signalDisplayFftSize,
     maxFrameRateLimit: isMockTxLiveSource ? 60 : maxFrameRate,
     setSampleRate: setSampleRateForVisualizer,
@@ -1437,7 +1454,28 @@ export const SpectrumSidebar: React.FC<SpectrumSidebarProps> = ({
       [dispatch, isMockTxLiveSource, selectedSourceId, spectrumTransport, storeDispatch],
     ),
   });
-  const signalDisplayWholeChannelMode = isWholeChannelMode;
+  const signalDisplayWholeChannelMode = isMockTxLiveSource
+    ? signalDisplaySampleRate !== null &&
+      hackrfWholeChannelSampleRate !== null &&
+      Math.round(signalDisplaySampleRate) ===
+        Math.round(hackrfWholeChannelSampleRate)
+    : isWholeChannelMode;
+  const requestedRateHasManualOption =
+    typeof sampleRateHzForSignalDisplay === "number" &&
+    signalDisplaySampleRateOptions.some(
+      (rate) =>
+        Math.round(rate) === Math.round(sampleRateHzForSignalDisplay),
+    );
+  // Keep a pending manual selection visible while its device acknowledgement
+  // is in flight. A stale saved request that has no manual option must instead
+  // display the accepted device rate; otherwise <select> falls back to its
+  // first option and falsely shows Whole Channel.
+  const sampleRateForControl =
+    isMockTxLiveSource ||
+    signalDisplayWholeChannelMode ||
+    requestedRateHasManualOption
+      ? sampleRateHzForSignalDisplay
+      : (sampleRateHzGlobalFallback ?? sampleRateHzForSignalDisplay);
   const handleSignalDisplaySampleRateChange = useCallback(
     (
       nextSampleRate: number,
@@ -1841,6 +1879,8 @@ export const SpectrumSidebar: React.FC<SpectrumSidebarProps> = ({
               kind: source.kind,
             }),
             viewerSampleRateHz: txViewerSampleRateHz,
+            txBandwidthHz: fallbackBandwidthHz,
+            maxSampleRateHz: source.sdr?.max_sample_rate,
             fallbackSampleRateHz: rangeViewSampleRateHz,
           });
         const transmitSettings =
@@ -1896,6 +1936,7 @@ export const SpectrumSidebar: React.FC<SpectrumSidebarProps> = ({
           nextEnabled,
           source.name ?? sourceId,
           {
+            sourceId: source.id,
             serialNumber: source.serial_number?.trim() || sourceId,
             ...(transmitSettings ?? {
               centerFrequencyHz: fallbackCenterHz,
@@ -1987,11 +2028,13 @@ export const SpectrumSidebar: React.FC<SpectrumSidebarProps> = ({
   );
 
   const jumpMonitorToTypedTxGeometry = useCallback(
-    (centerHz: number) => {
+    (centerHz: number, txBandwidthHz = txSampleRateHz) => {
       if (!Number.isFinite(centerHz)) return;
       const spanHz = resolveMockTxTransmitViewSampleRateHz({
         isMockTx: isMockTxLiveSource,
         viewerSampleRateHz: txViewerSampleRateHz,
+        txBandwidthHz,
+        maxSampleRateHz: selectedSource?.sdr?.max_sample_rate,
         fallbackSampleRateHz:
           frequencyRange &&
           Number.isFinite(frequencyRange.min) &&
@@ -2018,6 +2061,7 @@ export const SpectrumSidebar: React.FC<SpectrumSidebarProps> = ({
       dispatch,
       frequencyRange,
       isMockTxLiveSource,
+      selectedSource?.sdr?.max_sample_rate,
       selectedSourceId,
       txSampleRateHz,
       txViewerSampleRateHz,
@@ -2035,9 +2079,61 @@ export const SpectrumSidebar: React.FC<SpectrumSidebarProps> = ({
           sampleRateHz: preset.bandwidthHz,
         }),
       );
-      jumpMonitorToTypedTxGeometry(preset.centerFrequencyHz);
+      jumpMonitorToTypedTxGeometry(
+        preset.centerFrequencyHz,
+        preset.bandwidthHz,
+      );
     },
     [dispatch, jumpMonitorToTypedTxGeometry, txSignalPresets],
+  );
+
+  const handleChannelSampleRateChange = useCallback(
+    (
+      rate: number,
+      mode?: "whole" | "manual",
+      channelFocusRange?: { min: number; max: number },
+    ) => {
+      if (
+        isTxModeGlobal &&
+        mode === "whole" &&
+        channelFocusRange &&
+        Number.isFinite(channelFocusRange.min) &&
+        Number.isFinite(channelFocusRange.max) &&
+        channelFocusRange.max > channelFocusRange.min
+      ) {
+        const centerFrequencyHz = Math.round(
+          (channelFocusRange.min + channelFocusRange.max) / 2,
+        );
+        const bandwidthHz = Math.round(
+          channelFocusRange.max - channelFocusRange.min,
+        );
+        dispatch(setTxGeometry({ centerFrequencyHz, sampleRateHz: bandwidthHz }));
+        dispatch(setTxViewerSampleRateHz(bandwidthHz));
+        jumpMonitorToTypedTxGeometry(centerFrequencyHz, bandwidthHz);
+        return;
+      }
+
+      handleSignalDisplaySampleRateChange(rate, mode, channelFocusRange);
+    },
+    [
+      dispatch,
+      handleSignalDisplaySampleRateChange,
+      isTxModeGlobal,
+      jumpMonitorToTypedTxGeometry,
+    ],
+  );
+
+  const handleTxChannelSelect = useCallback(
+    (range: { min: number; max: number }) => {
+      if (!Number.isFinite(range.min) || !Number.isFinite(range.max)) return;
+      const centerFrequencyHz = Math.round((range.min + range.max) / 2);
+      const bandwidthHz = Math.round(range.max - range.min);
+      if (centerFrequencyHz <= 0 || bandwidthHz <= 0) return;
+      dispatch(setTxGeometry({ centerFrequencyHz, sampleRateHz: bandwidthHz }));
+      dispatch(setTxViewerSampleRateHz(bandwidthHz));
+      jumpMonitorToTypedTxGeometry(centerFrequencyHz, bandwidthHz);
+    },
+    [dispatch, jumpMonitorToTypedTxGeometry],
   );
 
   useEffect(() => {
@@ -2061,6 +2157,8 @@ export const SpectrumSidebar: React.FC<SpectrumSidebarProps> = ({
           kind: source.kind,
         }),
         viewerSampleRateHz: txViewerSampleRateHz,
+        txBandwidthHz: txSampleRateHz,
+        maxSampleRateHz: source.sdr?.max_sample_rate,
         fallbackSampleRateHz:
           frequencyRange &&
           Number.isFinite(frequencyRange.min) &&
@@ -2211,10 +2309,17 @@ export const SpectrumSidebar: React.FC<SpectrumSidebarProps> = ({
     [dispatch],
   );
 
+  const sourceTransports = useAppSelector((state) => state.websocket.sourceTransportByMode);
   const sourceDevices = useMemo(() => {
     const mappedSources = sourcesToUse.map((source) => {
       const isTransmitting = source.status === "transmitting";
-      const isTxPreviewing = source.id === txPreviewSourceId;
+      const isTxPreviewing =
+        source.id === txPreviewSourceId &&
+        resolveSourceModeManagement({
+          source,
+          txBindingSourceId: txSuiteSourceId,
+          txPreviewSourceId,
+        }).isTxMode;
       const isStreaming =
         source.status === "receiving" || source.status === "streaming";
       const isPaused =
@@ -2284,12 +2389,18 @@ export const SpectrumSidebar: React.FC<SpectrumSidebarProps> = ({
               : null),
         active_duplex_mode: source.active_duplex_mode,
         active_duplex_modes: source.active_duplex_modes,
+        tx_underrun_guard: source.tx_underrun_guard,
+        tx_stream_recovery: source.tx_stream_recovery,
         summary: source.serial_number
           ? `SN ${source.serial_number}`
           : source.manufacturer
             ? source.manufacturer
             : undefined,
         status: {
+          failed: [sourceTransports?.rx, sourceTransports?.tx].some(
+            (transport) =>
+              transport?.sourceId === source.id && transport.phase === "failed",
+          ),
           color: isTransmitting
             ? "#19d9ff"
             : isTxPreviewing
@@ -2302,7 +2413,7 @@ export const SpectrumSidebar: React.FC<SpectrumSidebarProps> = ({
           label: isTxPreviewing ? "standby" : (source.status ?? undefined),
           paused: isPaused,
           loading:
-            source.status === "loading" || source.status === "initializing",
+            isLoading,
           loadingLabel:
             source.status === "initializing"
               ? `Initializing ${source.name}…`
@@ -2330,6 +2441,7 @@ export const SpectrumSidebar: React.FC<SpectrumSidebarProps> = ({
     handleToggleTransmitMode,
     restartPendingSourceIds,
     sourcesToUse,
+    sourceTransports,
     selectedSourceId,
     liveIsPaused,
     toggleLiveVisualizerPause,
@@ -2579,6 +2691,21 @@ export const SpectrumSidebar: React.FC<SpectrumSidebarProps> = ({
   }, [sourceMode, selectedFiles, naptMetadata]);
 
   const visibleOnscreenRange = useMemo(() => {
+    if (
+      sourceMode === "live" &&
+      frequencyRange &&
+      typeof sampleRateHzGlobalFallback === "number"
+    ) {
+      return resolveLiveOnscreenFrequencyRange({
+        frequencyRange,
+        hardwareSampleRateHz: sampleRateHzGlobalFallback,
+        hardwareBounds: selectedSource?.capabilities?.frequency_range,
+        zoom: vizZoom,
+        panOffsetHz: vizPanOffset,
+        allowNegativeFrequencies,
+      });
+    }
+
     if (!frequencyRange) {
       if (
         typeof liveSdrSettingsToUse?.center_frequency === "number" &&
@@ -2651,6 +2778,9 @@ export const SpectrumSidebar: React.FC<SpectrumSidebarProps> = ({
     };
   }, [
     frequencyRange,
+    sourceMode,
+    sampleRateHzGlobalFallback,
+    selectedSource?.capabilities?.frequency_range,
     allowNegativeFrequencies,
     liveSdrSettingsToUse,
     liveFramesToUse,
@@ -2784,6 +2914,7 @@ export const SpectrumSidebar: React.FC<SpectrumSidebarProps> = ({
       durationS: Math.max(1, Math.round(captureDurationS)),
       fileType: captureFileTypeState,
       acquisitionMode: effectiveAcquisitionMode,
+      preserveCurrentCenter: onscreenIsActive,
       encrypted:
         (captureFidoVault && captureFileTypeState !== ".wav") ||
         captureFileTypeState === ".napt" ||
@@ -3193,7 +3324,8 @@ export const SpectrumSidebar: React.FC<SpectrumSidebarProps> = ({
               txBindingSourceId: txSuiteSourceId,
               txPreviewSourceId,
             });
-            const transition = mode.isTxMode
+            const isLeavingTxPreview = txPreviewSourceId === id;
+            const transition = mode.isTxMode || isLeavingTxPreview
               ? resolveSourceModeTransition({
                   sourceId: id,
                   duplexMode: mode.duplexMode,
@@ -3319,7 +3451,12 @@ export const SpectrumSidebar: React.FC<SpectrumSidebarProps> = ({
               isTxModeGlobal && !isActiveTxAreaFocused
             }
             onFocusActiveTxArea={handleFocusActiveTxArea}
-            onSampleRateChange={handleSignalDisplaySampleRateChange}
+            onSampleRateChange={handleChannelSampleRateChange}
+            onTxChannelSelect={
+              isTxModeGlobal && !isMockTxLiveSource
+                ? handleTxChannelSelect
+                : undefined
+            }
             activeSampleRateHz={
               sampleRateHzEffective ??
               liveSdrSettingsToUse?.sample_rate ??
@@ -3484,12 +3621,12 @@ export const SpectrumSidebar: React.FC<SpectrumSidebarProps> = ({
                 signalOptions={signalOptions}
                 onBandwidthChange={(value) => {
                   dispatch(setTxSampleRateHz(value));
-                  jumpMonitorToTypedTxGeometry(txCenterFrequencyHz);
+                  jumpMonitorToTypedTxGeometry(txCenterFrequencyHz, value);
                 }}
                 onIfftSizeChange={(value) => dispatch(setTxIfftSize(value))}
                 onCenterFrequencyChange={(value) => {
                   dispatch(setTxCenterFrequencyHz(value));
-                  jumpMonitorToTypedTxGeometry(value);
+                  jumpMonitorToTypedTxGeometry(value, txSampleRateHz);
                 }}
                 onPowerDbmChange={(value) => dispatch(setTxPowerDbm(value))}
                 onVgaGainChange={(value) => dispatch(setTxVgaGain(value))}
@@ -3551,8 +3688,7 @@ export const SpectrumSidebar: React.FC<SpectrumSidebarProps> = ({
               liveSdrSettingsToUse?.min_receive_sample_rate ?? undefined
             }
             sampleRate={
-              signalDisplaySampleRate ??
-              sampleRateHzForSignalDisplay ??
+              sampleRateForControl ??
               sampleRateHzGlobalFallback ??
               liveSdrSettingsToUse?.sample_rate ??
               maxSampleRate

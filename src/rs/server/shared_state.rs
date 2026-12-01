@@ -200,6 +200,9 @@ pub struct SharedState {
   pub paused_frame_request_sequence: AtomicU64,
   /// Source that owns the current paused one-frame request.
   pub paused_frame_request_source_id: Mutex<Option<String>>,
+  /// Managed Tx previews are independent of legacy Rx pause transitions.
+  pub managed_tx_preview_request: Mutex<Option<(String, u64)>>,
+  pub managed_tx_preview_generation: AtomicU64,
   /// Monotonic presentation lifecycle for source-scoped v2 I/Q frames.
   pub stream_epoch: AtomicU64,
   /// Monotonic frame sequence reset whenever `stream_epoch` advances.
@@ -240,6 +243,12 @@ pub struct SharedState {
   pub device_product: Mutex<String>,
   /// Backend/device error string surfaced to the frontend when available.
   pub device_backend_error: Mutex<Option<String>>,
+  /// TX underrun guard state for the currently active HackRF source.
+  pub tx_underrun_guard_status:
+    Mutex<Option<crate::sdr::TxUnderrunGuardStatus>>,
+  /// Latest HackRF TX stream/recovery failure, independent of guard status.
+  pub tx_stream_recovery_failure:
+    Mutex<Option<crate::sdr::TxStreamRecoveryFailure>>,
   /// Current device profile/capabilities for frontend feature gating
   pub device_profile: Mutex<DeviceProfile>,
   /// Source requested by a client while the active processor is still on the
@@ -392,6 +401,8 @@ impl SharedState {
       paused_frame_request_epoch: AtomicU64::new(1),
       paused_frame_request_sequence: AtomicU64::new(0),
       paused_frame_request_source_id: Mutex::new(None),
+      managed_tx_preview_request: Mutex::new(None),
+      managed_tx_preview_generation: AtomicU64::new(0),
       stream_epoch: AtomicU64::new(1),
       stream_sequence: AtomicU64::new(0),
       stream_identity_lock: Mutex::new(()),
@@ -409,6 +420,8 @@ impl SharedState {
       device_manufacturer: Mutex::new(String::new()),
       device_product: Mutex::new(String::new()),
       device_backend_error: Mutex::new(None),
+      tx_underrun_guard_status: Mutex::new(None),
+      tx_stream_recovery_failure: Mutex::new(None),
       device_profile: Mutex::new(DeviceProfile {
         kind: "mock_apt".to_string(),
         is_rtl_sdr: false,
@@ -687,6 +700,25 @@ impl SharedState {
     self.allow_next_paused_frame.store(true, Ordering::SeqCst);
   }
 
+  pub fn mark_managed_tx_preview_requested(&self, source_id: &str) {
+    let mut request = self.managed_tx_preview_request.lock().unwrap();
+    let generation = self
+      .managed_tx_preview_generation
+      .fetch_add(1, Ordering::Relaxed);
+    *request = Some((source_id.to_string(), generation));
+  }
+
+  pub fn managed_tx_preview_request(&self) -> Option<(String, u64)> {
+    self.managed_tx_preview_request.lock().unwrap().clone()
+  }
+
+  pub fn clear_managed_tx_preview_request(&self, completed: &(String, u64)) {
+    let mut request = self.managed_tx_preview_request.lock().unwrap();
+    if request.as_ref() == Some(completed) {
+      *request = None;
+    }
+  }
+
   /// Return the request floor when a paused request belongs to this source.
   pub fn paused_frame_request_for_source(
     &self,
@@ -737,6 +769,9 @@ impl SharedState {
     self.device_connected.store(connected, Ordering::Relaxed);
     *self.device_info.lock().unwrap() = info;
     let kind = device_profile.kind.clone();
+    if kind != "hackrf_one" && kind != "hackrf" {
+      *self.tx_underrun_guard_status.lock().unwrap() = None;
+    }
     if kind == "mock_tx" {
       self.mock_tx_was_active.store(true, Ordering::Release);
     }
@@ -816,6 +851,30 @@ impl SharedState {
 
   pub fn set_device_backend_error(&self, error: Option<String>) {
     *self.device_backend_error.lock().unwrap() = error;
+  }
+
+  pub fn set_tx_underrun_guard_status(
+    &self,
+    status: Option<crate::sdr::TxUnderrunGuardStatus>,
+  ) -> bool {
+    let mut current = self.tx_underrun_guard_status.lock().unwrap();
+    if *current == status {
+      return false;
+    }
+    *current = status;
+    true
+  }
+
+  pub fn set_tx_stream_recovery_failure(
+    &self,
+    failure: Option<crate::sdr::TxStreamRecoveryFailure>,
+  ) -> bool {
+    let mut current = self.tx_stream_recovery_failure.lock().unwrap();
+    if *current == failure {
+      return false;
+    }
+    *current = failure;
+    true
   }
 
   /// Record that the exclusive USB SDR is no longer owned by this process.

@@ -34,6 +34,31 @@ describe("resolveHackrfBasebandSampleRateHz", () => {
 });
 
 describe("useLiveSampleRateControl", () => {
+  it("keeps a clicked Whole Channel window while the previous channel metadata lags", () => {
+    const applyFrequencyRange = jest.fn();
+    const initialProps = {
+      sourceMode: "live" as const,
+      supportsWholeChannelSampleRate: true,
+      activeChannelSampleRate: 6_270_000,
+      activeSignalAreaBounds: { min: 24_100_000, max: 30_370_000 },
+      frequencyRange: { min: 24_100_000, max: 30_370_000 },
+      sampleRateHz: 6_270_000,
+      setSampleRate: jest.fn(),
+      setSampleRateWithFrequencyRange: jest.fn(),
+      applyFrequencyRange,
+    };
+    const { result, rerender } = renderHook(useLiveSampleRateControl, { initialProps });
+    const clickedRange = { min: 4_750_000, max: 23_000_000 };
+    act(() => result.current.handleSampleRateChange(18_250_000, "whole", clickedRange));
+    applyFrequencyRange.mockClear();
+
+    // Redux has accepted the new window, but source-owned channel metadata
+    // still describes B. It must not resize C back to B's width.
+    rerender({ ...initialProps, frequencyRange: clickedRange, sampleRateHz: 18_250_000 });
+    expect(result.current.isWholeChannelMode).toBe(true);
+    expect(applyFrequencyRange).not.toHaveBeenCalled();
+  });
+
   it("initializes a live HackRF at Whole Channel instead of the generic 3.2MHz floor", () => {
     const setSampleRateWithFrequencyRange = jest.fn();
     const applyFrequencyRange = jest.fn();
@@ -58,6 +83,47 @@ describe("useLiveSampleRateControl", () => {
       4_372_000,
       { min: 18_000, max: 4_390_000 },
     );
+  });
+
+  it("re-asserts a persisted Whole Channel rate the device has not accepted", () => {
+    const setSampleRateWithFrequencyRange = jest.fn();
+    const applyFrequencyRange = jest.fn();
+    const activeSignalAreaBounds = { min: 18_000, max: 4_390_000 };
+    const baseProps = {
+      sourceMode: "live" as const,
+      supportsWholeChannelSampleRate: true,
+      preferWholeChannelOnLiveStart: true,
+      activeChannelSampleRate: 4_372_000,
+      activeSignalAreaBounds,
+      frequencyRange: activeSignalAreaBounds,
+      // Persisted Redux state already says Whole Channel, while the backend's
+      // accepted rate still says the generic HackRF floor.
+      sampleRateHz: 4_372_000,
+      setSampleRate: jest.fn(),
+      setSampleRateWithFrequencyRange,
+      applyFrequencyRange,
+    };
+
+    const { result, rerender } = renderHook(useLiveSampleRateControl, {
+      initialProps: {
+        ...baseProps,
+        deviceSampleRateHz: 3_200_000,
+      },
+    });
+
+    expect(setSampleRateWithFrequencyRange).toHaveBeenCalledWith(
+      4_372_000,
+      activeSignalAreaBounds,
+    );
+    expect(result.current.isWholeChannelMode).toBe(true);
+
+    // After the device accepts the rate, the same request is not resent.
+    rerender({
+      ...baseProps,
+      deviceSampleRateHz: 4_372_000,
+    });
+
+    expect(setSampleRateWithFrequencyRange).toHaveBeenCalledTimes(1);
   });
 
   it("derives the Whole Channel sample rate from the clicked range edges", () => {
@@ -92,7 +158,9 @@ describe("useLiveSampleRateControl", () => {
       18_250_000,
       clickedChannelRange,
     );
-    expect(applyFrequencyRange).toHaveBeenCalledWith(clickedChannelRange);
+    // Channel metadata can arrive after the click. No passive effect may
+    // replace C's explicit window with B's still-visible width.
+    expect(applyFrequencyRange).toHaveBeenLastCalledWith(clickedChannelRange);
   });
 
   it("fuzzes Whole Channel clicks so stale channel rates cannot survive", () => {

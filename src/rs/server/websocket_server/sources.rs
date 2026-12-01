@@ -519,6 +519,20 @@ fn build_source_payload(
   is_active_source: bool,
 ) -> serde_json::Value {
   let device_profile = build_device_profile(kind);
+  let tx_underrun_guard = if is_active_source
+    && matches!(kind, "hackrf_one" | "hackrf")
+  {
+    shared.tx_underrun_guard_status.lock().unwrap().clone()
+  } else {
+    None
+  };
+  let tx_stream_recovery = if is_active_source
+    && matches!(kind, "hackrf_one" | "hackrf")
+  {
+    shared.tx_stream_recovery_failure.lock().unwrap().clone()
+  } else {
+    None
+  };
   let sdr_settings = shared.sdr_settings.lock().unwrap().clone();
   let (max_sample_rate, sample_rate_options) =
     resolve_device_sample_rate_options(
@@ -663,6 +677,8 @@ fn build_source_payload(
     "loading_attempt": loading_attempt,
     "loading_attempt_max": loading_attempt_max,
     "supports_approx_dbm": device_profile.supports_approx_dbm,
+    "tx_underrun_guard": tx_underrun_guard,
+    "tx_stream_recovery": tx_stream_recovery,
     "iq_format": device_profile.iq_format,
     "capabilities": {
       "can_receive": can_receive,
@@ -888,6 +904,7 @@ fn build_mock_tx_source_payload(
     None,
     0,
     crate::server::shared_state::MAX_RECOVERY_ATTEMPTS,
+    // This virtual source has no hardware serial; this value is its source ID.
     "mock-tx".to_string(),
     "N-APT".to_string(),
     MOCK_TX_DISPLAY_NAME.to_string(),
@@ -911,6 +928,7 @@ fn build_mock_apt_source_payload(shared: &SharedState) -> serde_json::Value {
     None,
     0,
     crate::server::shared_state::MAX_RECOVERY_ATTEMPTS,
+    // This virtual source has no hardware serial; this value is its source ID.
     "mock-apt".to_string(),
     "N-APT".to_string(),
     "Mock APT SDR".to_string(),
@@ -1166,6 +1184,51 @@ mod stable_source_order_tests {
     assert_eq!(
       active["capabilities"]["max_instantaneous_sample_rate"],
       active["sdr"]["max_sample_rate"]
+    );
+  }
+
+  #[test]
+  fn source_snapshot_keeps_tx_stream_failure_separate_from_guard_status() {
+    std::env::set_var("UNSAFE_LOCAL_USER_PASSWORD", "test-password");
+    let shared =
+      SharedState::new(crate::infrastructure::redis::test_redis_url());
+    shared.update_device_status(
+      true,
+      "HackRF One".to_string(),
+      build_device_profile("hackrf_one"),
+    );
+    *shared.device_serial.lock().unwrap() = "ABC123".to_string();
+    shared.set_device_state("stale", Some("restart"));
+    shared.set_tx_underrun_guard_status(Some(
+      crate::sdr::TxUnderrunGuardStatus {
+        state: "available".to_string(),
+        usb_api_version: Some(0x010a),
+        threshold_bytes: None,
+        shortfalls: Some(12),
+        longest_shortfall_bytes: Some(874_400),
+        message: None,
+      },
+    ));
+    shared.set_tx_stream_recovery_failure(Some(
+      crate::sdr::TxStreamRecoveryFailure {
+        failure_kind: "stream_recovery_failed".to_string(),
+        message: "HackRF TX recovery failed".to_string(),
+      },
+    ));
+
+    let snapshot = build_source_info_snapshot(&shared);
+    let active = snapshot["sources"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .find(|source| source["id"] == "hackrf_one-ABC123")
+      .expect("active HackRF source should be published");
+
+    assert_eq!(active["tx_underrun_guard"]["state"], "available");
+    assert_eq!(active["tx_underrun_guard"]["shortfalls"], 12);
+    assert_eq!(
+      active["tx_stream_recovery"]["failure_kind"],
+      "stream_recovery_failed"
     );
   }
 

@@ -232,6 +232,7 @@ type OptionsUpdateWaiter = {
 };
 
 type StreamEntry = {
+  transportPaused: boolean;
   key: StreamKey;
   options: StreamOptions;
   streamEpoch: number;
@@ -311,18 +312,18 @@ export const createSourceModeStreamManager = ({
   ): void => {
     if (optionsEqual(entry.options, options)) return;
 
-    // The initial subscribe can resolve locally before the WebSocket opens.
-    // Fold an early settings change into the desired subscribe options; there
-    // is no physical stream to reconfigure yet, so keep revision 1.
+    // Keep an early settings change ordered behind the initial subscribe. If
+    // that subscribe has already reached the server, sending it again with the
+    // same id is rejected; if the socket has not opened yet, the transport
+    // folds this update into the initial subscribe options.
     if (!entry.transportReady) {
       entry.options = cloneOptions(options);
       entry.transport.send({
-        type: "stream_subscribe",
-        scope: "subscriber",
+        type: "stream_update_options",
+        scope: STREAM_CONTROL_CONTRACT[entry.key.mode].settings,
         subscriptionId: entry.transportSubscriptionId,
         stream: entry.key,
         options: cloneOptions(options),
-        deliveryPolicy: entry.transportDeliveryPolicy,
       });
       if (notifySubscribers) {
         notify(entry, {
@@ -401,19 +402,16 @@ export const createSourceModeStreamManager = ({
     );
   };
 
-  const syncAggregatePausedState = (
-    entry: StreamEntry,
-    previousAggregate: boolean | null,
-  ): void => {
+  const syncAggregatePausedState = (entry: StreamEntry): void => {
     const nextAggregate = aggregatePausedState(entry);
     if (
-      (previousAggregate === null && nextAggregate !== true) ||
-      previousAggregate === nextAggregate ||
       nextAggregate === null ||
+      entry.transportPaused === nextAggregate ||
       entry.key.mode !== "rx"
     ) {
       return;
     }
+    entry.transportPaused = nextAggregate;
     entry.transport.send({
       type: "stream_set_paused",
       scope: "subscriber",
@@ -599,6 +597,7 @@ export const createSourceModeStreamManager = ({
     let entry = streams.get(entryKey);
     if (!entry) {
       entry = {
+        transportPaused: false,
         key: { ...key },
         options: cloneOptions(options),
         streamEpoch: 0,
@@ -636,7 +635,6 @@ export const createSourceModeStreamManager = ({
     }
 
     const subscriptionId = `stream-subscription-${nextSubscriptionId++}`;
-    const previousAggregate = aggregatePausedState(entry);
     entry.subscribers.set(subscriptionId, {
       handler,
       paused: subscriberOptions.paused === true,
@@ -644,7 +642,7 @@ export const createSourceModeStreamManager = ({
       pendingFrameRequest: false,
     });
     entry.metrics.subscribers = entry.subscribers.size;
-    syncAggregatePausedState(entry, previousAggregate);
+    syncAggregatePausedState(entry);
     syncDeliveryPolicy(entry);
     let active = true;
     const subscription: StreamSubscription = {
@@ -669,9 +667,8 @@ export const createSourceModeStreamManager = ({
         if (!active) return;
         const subscriber = entry!.subscribers.get(subscriptionId);
         if (!subscriber || subscriber.paused === paused) return;
-        const previousAggregate = aggregatePausedState(entry!);
         subscriber.paused = paused;
-        syncAggregatePausedState(entry!, previousAggregate);
+        syncAggregatePausedState(entry!);
       },
       requestNextFrame: () => {
         if (!active) return;
@@ -699,10 +696,9 @@ export const createSourceModeStreamManager = ({
           entry!,
           new Error("stream subscription was closed before options were applied"),
         );
-        const previousAggregate = aggregatePausedState(entry!);
         entry!.subscribers.delete(subscriptionId);
         entry!.metrics.subscribers = entry!.subscribers.size;
-        syncAggregatePausedState(entry!, previousAggregate);
+        syncAggregatePausedState(entry!);
         syncDeliveryPolicy(entry!);
         if (entry!.subscribers.size === 0) {
           if (options.immediate === true) {

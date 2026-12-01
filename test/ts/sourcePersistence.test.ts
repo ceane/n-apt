@@ -1,5 +1,6 @@
 import {
   getSourceStorageIdentity,
+  getVisualizerSessionKey,
   getSourceViewStorageKeyForSource,
   loadSelectedSourceId,
   loadStoredActiveSignalArea,
@@ -47,6 +48,12 @@ describe("sourcePersistence", () => {
     expect(getSourceViewStorageKeyForSource(source)).toBe(
       "napt-spectrum-view-v1:rtl-sdr-0",
     );
+  });
+
+  it("keeps the receive and transmit waterfall histories separate for a half-duplex device", () => {
+    const source = { id: "hackrf-one", serial_number: "abc", stream_key: "abc" };
+    expect(getVisualizerSessionKey(source, "rx")).not.toBe(getVisualizerSessionKey(source, "tx"));
+    expect(getVisualizerSessionKey(source, "rx")).toBe(getVisualizerSessionKey(source, "rx"));
   });
 
   it("persists the selected device in tab-scoped session storage", () => {

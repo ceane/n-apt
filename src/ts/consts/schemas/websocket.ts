@@ -259,6 +259,7 @@ export type CaptureRequest = {
   durationS?: number;
   fileType: CaptureFileType;
   acquisitionMode: "stepwise" | "interleaved" | "whole_sample";
+  preserveCurrentCenter?: boolean;
   encrypted: boolean;
   fidoVault?: boolean;
   sampleRateHz?: number;
@@ -445,6 +446,18 @@ export interface SourceInfo {
   loading_attempt: number;
   loading_attempt_max: number;
   supports_approx_dbm: boolean;
+  tx_underrun_guard?: {
+    state: string;
+    usb_api_version?: number;
+    threshold_bytes?: number;
+    shortfalls?: number;
+    longest_shortfall_bytes?: number;
+    message?: string;
+  } | null;
+  tx_stream_recovery?: {
+    failure_kind: string;
+    message: string;
+  } | null;
   iq_format?: IqFormat;
   /** Generic source capability envelope. */
   capabilities?: SourceCapabilities;
@@ -534,6 +547,7 @@ export type WebSocketMessage =
       scope?: "device";
       status: "standby" | "transmitting";
       txDevice?: string;
+      txSourceId?: string;
       serialNumber?: string;
       centerFrequencyHz?: number;
       bandwidthHz?: number;

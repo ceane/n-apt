@@ -52,6 +52,12 @@ import {
   configureWebGPUCanvas,
   parseCssColorToRgba,
 } from "@n-apt/app/infrastructure/visualization/webgpu";
+import { browserPipelineMetrics } from "@n-apt/app/infrastructure/performance/pipelineMetrics";
+import {
+  shouldAcceptSpectrumSpikeAnalysisResult,
+  shouldResetSpectrumSpikeHistory,
+} from "@n-apt/spectrum/fft/frameProcessing";
+import { writeResampleEdgeCoverageParams } from "@n-apt/spectrum/fft/resampleParams";
 
 // Cached CSS color reads — avoids getComputedStyle per render frame.
 // Invalidated on theme changes via MutationObserver.
@@ -98,6 +104,19 @@ const readCssColor = (name: string, fallback: string) => {
 const parsedColorCache = new Map<string, [number, number, number, number]>();
 const MAX_GPU_SPIKES = 1024;
 const NAPT_TEMPORAL_HISTORY_LENGTH = 32;
+const SPIKE_CLASSIFIER_RESULT_OFFSET = 0;
+const SPIKE_CLASSIFIER_RESULT_BYTES = 160;
+const SPIKE_DECISION_RESULT_OFFSET = SPIKE_CLASSIFIER_RESULT_BYTES;
+const SPIKE_DECISION_RESULT_BYTES = 8;
+const SPIKE_TEMPORAL_RESULT_OFFSET =
+  SPIKE_DECISION_RESULT_OFFSET + SPIKE_DECISION_RESULT_BYTES;
+const SPIKE_TEMPORAL_RESULT_BYTES = 64;
+const SPIKE_METRICS_RESULT_OFFSET =
+  SPIKE_TEMPORAL_RESULT_OFFSET + SPIKE_TEMPORAL_RESULT_BYTES;
+const SPIKE_METRICS_RESULT_BYTES = MAX_GPU_SPIKES * 16;
+const SPIKE_COUNT_RESULT_OFFSET =
+  SPIKE_METRICS_RESULT_OFFSET + SPIKE_METRICS_RESULT_BYTES;
+const SPIKE_RESULTS_READBACK_BYTES = SPIKE_COUNT_RESULT_OFFSET + 4;
 const cachedParseCssColor = (
   color: string,
 ): [number, number, number, number] => {
@@ -199,6 +218,7 @@ type FFTWebGPUState = {
   format: GPUTextureFormat;
   ctx: GPUCanvasContext;
   uniformBuffer: GPUBuffer;
+  dummyWaveformBuffer: GPUBuffer;
   pipelineLine: GPURenderPipeline;
   pipelineFill: GPURenderPipeline;
   bindGroup: GPUBindGroup;
@@ -234,9 +254,9 @@ type FFTWebGPUState = {
   spikeRenderBindGroupLayout: GPUBindGroupLayout;
   spikeBuffer: GPUBuffer | null;
   spikeCountBuffer: GPUBuffer | null;
-  spikeCountReadbackBuffer: GPUBuffer | null;
-  spikeCountReadbackInFlight: boolean;
-  lastSpikeCountReadbackMs: number;
+  spikeResultsReadbackBuffer: GPUBuffer;
+  spikeResultsReadbackInFlight: boolean;
+  lastSpikeResultsReadbackMs: number;
   lastReportedSpikeCount: number;
   spikeParamsBuffer: GPUBuffer;
   spikeRecoveryParamsBuffer: GPUBuffer;
@@ -256,27 +276,22 @@ type FFTWebGPUState = {
   naptClassifyBindGroup: GPUBindGroup | null;
   naptClassifyParamsBuffer: GPUBuffer;
   naptClassifyResultBuffer: GPUBuffer;
-  naptClassifyReadbackBuffer: GPUBuffer;
-  naptClassifyReadbackInFlight: boolean;
   spikeMetricsBuffer: GPUBuffer;
-  spikeMetricsReadbackBuffer: GPUBuffer;
   naptDetectPipeline: GPUComputePipeline;
   naptDetectBindGroupLayout: GPUBindGroupLayout;
   naptDetectBindGroup: GPUBindGroup | null;
   naptDecisionBuffer: GPUBuffer;
-  naptDecisionReadbackBuffer: GPUBuffer;
   naptTemporalPipeline: GPUComputePipeline;
   naptTemporalBindGroupLayout: GPUBindGroupLayout;
   naptTemporalBindGroup: GPUBindGroup | null;
   naptTemporalHistoryBuffer: GPUBuffer;
   naptTemporalParamsBuffer: GPUBuffer;
   naptTemporalDecisionBuffer: GPUBuffer;
-  naptTemporalReadbackBuffer: GPUBuffer;
   naptTemporalHistoryIndex: number;
   naptTemporalHistoryCount: number;
-  naptTemporalReadbackInFlight: boolean;
   naptTemporalFrequencyMin: number;
   naptTemporalFrequencyMax: number;
+  naptTemporalAnalysisScope: string | null;
   naptClassifierShaderFingerprint: string;
   // Persistent scratch buffers — allocated once, reused every frame
   scratchSpikeParamsAB: ArrayBuffer;
@@ -320,6 +335,12 @@ export interface WebGPUFFTSignalOptions {
   fillColor?: string;
   nodePreview?: boolean;
   showSpikeOverlay?: boolean;
+  /** Recompute classifier/spike results only when source data or settings change. */
+  analyzeSpikeOverlay?: boolean;
+  /** Append to temporal classifier history only for a new eligible frame. */
+  advanceSpikeHistory?: boolean;
+  /** Stable source and processing-settings identity for classifier history. */
+  analysisScope?: string;
   onSpikeCount?: (count: number) => void;
   onSpikeAnalysis?: (analysis: SpikeAnalysis) => void;
   reservedBottomPx?: number;
@@ -330,13 +351,10 @@ export interface WebGPUFFTSignalOptions {
 
 export function useDrawWebGPUFFTSignal() {
   const rendererRef = useRef<FFTWebGPUState | null>(null);
-  const onSpikeCountRef = useRef<((count: number) => void) | undefined>(
-    undefined,
-  );
-  const onSpikeAnalysisRef = useRef<
-    ((analysis: SpikeAnalysis) => void) | undefined
-  >(undefined);
   const retiredBuffersRef = useRef<GPUBuffer[]>([]);
+  const initializationRef = useRef<{ device: GPUDevice; format: GPUTextureFormat; promise: Promise<FFTWebGPUState | null> } | null>(null);
+  const rendererGenerationRef = useRef(0);
+  const drawRevisionRef = useRef(0);
   const lastDataRef = useRef<{
     waveform: Float32Array;
     frequencyRange: any;
@@ -352,6 +370,7 @@ export function useDrawWebGPUFFTSignal() {
 
   const destroyRendererResources = useCallback((state: FFTWebGPUState) => {
     state.uniformBuffer?.destroy();
+    state.dummyWaveformBuffer?.destroy();
     state.resampleInputBuffer?.destroy();
     state.resampleOutputBuffer?.destroy();
     state.resamplePeakIndexBuffer?.destroy();
@@ -360,21 +379,17 @@ export function useDrawWebGPUFFTSignal() {
     state.dcSpikeParamsBuffer?.destroy();
     state.spikeBuffer?.destroy();
     state.spikeCountBuffer?.destroy();
-    state.spikeCountReadbackBuffer?.destroy();
+    state.spikeResultsReadbackBuffer?.destroy();
     state.spikeParamsBuffer?.destroy();
     state.spikeRecoveryParamsBuffer?.destroy();
     state.floorAvgResultBuffer?.destroy();
     state.naptClassifyParamsBuffer?.destroy();
     state.naptClassifyResultBuffer?.destroy();
-    state.naptClassifyReadbackBuffer?.destroy();
     state.spikeMetricsBuffer?.destroy();
-    state.spikeMetricsReadbackBuffer?.destroy();
     state.naptDecisionBuffer?.destroy();
-    state.naptDecisionReadbackBuffer?.destroy();
     state.naptTemporalHistoryBuffer?.destroy();
     state.naptTemporalParamsBuffer?.destroy();
     state.naptTemporalDecisionBuffer?.destroy();
-    state.naptTemporalReadbackBuffer?.destroy();
   }, []);
 
   const retireBuffer = useCallback((buffer: GPUBuffer | null | undefined) => {
@@ -383,16 +398,22 @@ export function useDrawWebGPUFFTSignal() {
   }, []);
 
   const createFFTWebGPUState = useCallback(
-    (
+    async (
       canvas: HTMLCanvasElement,
       device: GPUDevice,
       format: GPUTextureFormat,
-    ): FFTWebGPUState | null => {
+    ): Promise<FFTWebGPUState | null> => {
       const ctx = configureWebGPUCanvas(canvas, device, format);
       if (!ctx) {
         return null;
       }
 
+      const allocatedBuffers: GPUBuffer[] = [];
+      const createBuffer = (descriptor: GPUBufferDescriptor) => {
+        const buffer = device.createBuffer(descriptor);
+        allocatedBuffers.push(buffer);
+        return buffer;
+      };
       const bindGroupLayout = device.createBindGroupLayout({
         entries: [
           {
@@ -415,7 +436,7 @@ export function useDrawWebGPUFFTSignal() {
       device.pushErrorScope("validation");
       const module = device.createShaderModule({ code: SPECTRUM_SHADER });
 
-      const pipelineLine = device.createRenderPipeline({
+      const pipelineLineTask = device.createRenderPipelineAsync({
         layout: pipelineLayout,
         vertex: { module, entryPoint: "vs_line" },
         fragment: {
@@ -428,7 +449,7 @@ export function useDrawWebGPUFFTSignal() {
         },
       });
 
-      const pipelineFill = device.createRenderPipeline({
+      const pipelineFillTask = device.createRenderPipelineAsync({
         layout: pipelineLayout,
         vertex: { module, entryPoint: "vs_fill" },
         fragment: {
@@ -463,16 +484,16 @@ export function useDrawWebGPUFFTSignal() {
         }
       });
 
-      // Uniform buffer holds 16 floats: plot bounds (4), dB range (2), length (1),
-      // padding (1), line color RGBA (4), fill color RGBA (4)
-      const uniformValues = new Float32Array(16);
-      const uniformBuffer = device.createBuffer({
+      // Uniform buffer holds 24 floats: the original 16 plot/color values,
+      // acquisition and viewport ranges, mirror flag, and padding.
+      const uniformValues = new Float32Array(24);
+      const uniformBuffer = createBuffer({
         size: uniformValues.byteLength,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
 
       // Dummy buffer for initial bind group creation - replaced with actual resampled data later
-      const dummyWaveformBuffer = device.createBuffer({
+      const dummyWaveformBuffer = createBuffer({
         size: Float32Array.BYTES_PER_ELEMENT,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       });
@@ -512,7 +533,7 @@ export function useDrawWebGPUFFTSignal() {
       });
 
       const resampleModule = device.createShaderModule({ code: RESAMPLE_WGSL });
-      const resamplePipeline = device.createComputePipeline({
+      const resamplePipelineTask = device.createComputePipelineAsync({
         layout: device.createPipelineLayout({
           bindGroupLayouts: [resampleBindGroupLayout],
         }),
@@ -520,7 +541,7 @@ export function useDrawWebGPUFFTSignal() {
       });
 
       // Resample params: 12 x 4 bytes (mirror fold + frequency ranges)
-      const resampleParamsBuffer = device.createBuffer({
+      const resampleParamsBuffer = createBuffer({
         size: 48,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
@@ -547,13 +568,13 @@ export function useDrawWebGPUFFTSignal() {
       const dcSpikeModule = device.createShaderModule({
         code: DC_SPIKE_COMPUTE_WGSL,
       });
-      const dcSpikeComputePipeline = device.createComputePipeline({
+      const dcSpikeComputePipelineTask = device.createComputePipelineAsync({
         layout: device.createPipelineLayout({
           bindGroupLayouts: [dcSpikeBindGroupLayout],
         }),
         compute: { module: dcSpikeModule, entryPoint: "remove_dc_spike" },
       });
-      const dcSpikeParamsBuffer = device.createBuffer({
+      const dcSpikeParamsBuffer = createBuffer({
         size: 4 * Uint32Array.BYTES_PER_ELEMENT,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
@@ -597,7 +618,7 @@ export function useDrawWebGPUFFTSignal() {
       const spikeComputeModule = device.createShaderModule({
         code: SPIKE_COMPUTE_WGSL,
       });
-      const spikeComputePipeline = device.createComputePipeline({
+      const spikeComputePipelineTask = device.createComputePipelineAsync({
         layout: device.createPipelineLayout({
           bindGroupLayouts: [spikeComputeBindGroupLayout],
         }),
@@ -633,7 +654,7 @@ export function useDrawWebGPUFFTSignal() {
         code: SPIKE_RENDER_WGSL,
       });
 
-      const spikeRenderLinePipeline = device.createRenderPipeline({
+      const spikeRenderLinePipelineTask = device.createRenderPipelineAsync({
         layout: device.createPipelineLayout({
           bindGroupLayouts: [spikeRenderBindGroupLayout],
         }),
@@ -662,7 +683,7 @@ export function useDrawWebGPUFFTSignal() {
         primitive: { topology: "line-list" },
       });
 
-      const spikeRenderCirclePipeline = device.createRenderPipeline({
+      const spikeRenderCirclePipelineTask = device.createRenderPipelineAsync({
         layout: device.createPipelineLayout({
           bindGroupLayouts: [spikeRenderBindGroupLayout],
         }),
@@ -694,14 +715,14 @@ export function useDrawWebGPUFFTSignal() {
         if (error) console.error("Spike Render Pipeline Error:", error.message);
       });
 
-      const spikeParamsBuffer = device.createBuffer({
+      const spikeParamsBuffer = createBuffer({
         size: 16,
         usage:
           GPUBufferUsage.STORAGE |
           GPUBufferUsage.UNIFORM |
           GPUBufferUsage.COPY_DST,
       });
-      const spikeRecoveryParamsBuffer = device.createBuffer({
+      const spikeRecoveryParamsBuffer = createBuffer({
         size: 16,
         usage:
           GPUBufferUsage.STORAGE |
@@ -709,7 +730,7 @@ export function useDrawWebGPUFFTSignal() {
           GPUBufferUsage.COPY_DST,
       });
 
-      const floorAvgResultBuffer = device.createBuffer({
+      const floorAvgResultBuffer = createBuffer({
         size: 12,
         usage:
           GPUBufferUsage.STORAGE |
@@ -741,44 +762,36 @@ export function useDrawWebGPUFFTSignal() {
           },
         ],
       });
-      const floorAvgPipeline = device.createComputePipeline({
+      const floorAvgPipelineTask = device.createComputePipelineAsync({
         layout: device.createPipelineLayout({
           bindGroupLayouts: [floorAvgBindGroupLayout],
         }),
         compute: { module: floorAvgModule, entryPoint: "reduce" },
       });
-      const floorAvgFinalizePipeline = device.createComputePipeline({
+      const floorAvgFinalizePipelineTask = device.createComputePipelineAsync({
         layout: device.createPipelineLayout({
           bindGroupLayouts: [floorAvgBindGroupLayout],
         }),
         compute: { module: floorAvgModule, entryPoint: "finalize" },
       });
 
-      const naptClassifyParamsBuffer = device.createBuffer({
+      const naptClassifyParamsBuffer = createBuffer({
         size: 16,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
-      const naptClassifyResultBuffer = device.createBuffer({
+      const naptClassifyResultBuffer = createBuffer({
         size: 160,
         usage:
           GPUBufferUsage.STORAGE |
           GPUBufferUsage.COPY_DST |
           GPUBufferUsage.COPY_SRC,
       });
-      const naptClassifyReadbackBuffer = device.createBuffer({
-        size: 160,
-        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-      });
-      const spikeMetricsBuffer = device.createBuffer({
+      const spikeMetricsBuffer = createBuffer({
         size: MAX_GPU_SPIKES * 16,
         usage:
           GPUBufferUsage.STORAGE |
           GPUBufferUsage.COPY_SRC |
           GPUBufferUsage.COPY_DST,
-      });
-      const spikeMetricsReadbackBuffer = device.createBuffer({
-        size: MAX_GPU_SPIKES * 16,
-        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
       });
       const naptClassifyModule = device.createShaderModule({
         code: NAPT_CLASSIFY_WGSL,
@@ -817,28 +830,24 @@ export function useDrawWebGPUFFTSignal() {
           },
         ],
       });
-      const naptClassifyPipeline = device.createComputePipeline({
+      const naptClassifyPipelineTask = device.createComputePipelineAsync({
         layout: device.createPipelineLayout({
           bindGroupLayouts: [naptClassifyBindGroupLayout],
         }),
         compute: { module: naptClassifyModule, entryPoint: "classify" },
       });
-      const naptClassifyFinalizePipeline = device.createComputePipeline({
+      const naptClassifyFinalizePipelineTask = device.createComputePipelineAsync({
         layout: device.createPipelineLayout({
           bindGroupLayouts: [naptClassifyBindGroupLayout],
         }),
         compute: { module: naptClassifyModule, entryPoint: "finalize" },
       });
-      const naptDecisionBuffer = device.createBuffer({
+      const naptDecisionBuffer = createBuffer({
         size: 8,
         usage:
           GPUBufferUsage.STORAGE |
           GPUBufferUsage.COPY_SRC |
           GPUBufferUsage.COPY_DST,
-      });
-      const naptDecisionReadbackBuffer = device.createBuffer({
-        size: 8,
-        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
       });
       const naptDetectModule = device.createShaderModule({
         code: NAPT_DETECT_WGSL,
@@ -857,13 +866,13 @@ export function useDrawWebGPUFFTSignal() {
           },
         ],
       });
-      const naptDetectPipeline = device.createComputePipeline({
+      const naptDetectPipelineTask = device.createComputePipelineAsync({
         layout: device.createPipelineLayout({
           bindGroupLayouts: [naptDetectBindGroupLayout],
         }),
         compute: { module: naptDetectModule, entryPoint: "main" },
       });
-      const naptTemporalHistoryBuffer = device.createBuffer({
+      const naptTemporalHistoryBuffer = createBuffer({
         size: NAPT_TEMPORAL_HISTORY_LENGTH * 40,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       });
@@ -872,19 +881,19 @@ export function useDrawWebGPUFFTSignal() {
         0,
         new Uint32Array(NAPT_TEMPORAL_HISTORY_LENGTH * 10),
       );
-      const naptTemporalParamsBuffer = device.createBuffer({
+      const naptTemporalParamsBuffer = createBuffer({
         size: 16,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
-      const naptTemporalDecisionBuffer = device.createBuffer({
+      const naptTemporalDecisionBuffer = createBuffer({
         size: 64,
         usage:
           GPUBufferUsage.STORAGE |
           GPUBufferUsage.COPY_SRC |
           GPUBufferUsage.COPY_DST,
       });
-      const naptTemporalReadbackBuffer = device.createBuffer({
-        size: 64,
+      const spikeResultsReadbackBuffer = createBuffer({
+        size: SPIKE_RESULTS_READBACK_BYTES,
         usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
       });
       const naptTemporalModule = device.createShaderModule({
@@ -919,7 +928,7 @@ export function useDrawWebGPUFFTSignal() {
           },
         ],
       });
-      const naptTemporalPipeline = device.createComputePipeline({
+      const naptTemporalPipelineTask = device.createComputePipelineAsync({
         layout: device.createPipelineLayout({
           bindGroupLayouts: [naptTemporalBindGroupLayout],
         }),
@@ -940,12 +949,48 @@ export function useDrawWebGPUFFTSignal() {
       const scratchNaptTemporalParams = new Uint32Array(4);
       const scratchZeroCount = new Uint32Array([0]);
 
+      // Start independent compilations together; await readiness before the
+      // first submission so compilation cannot block GPU execution mid-frame.
+      const [
+        pipelineLine,
+        pipelineFill,
+        resamplePipeline,
+        dcSpikeComputePipeline,
+        spikeComputePipeline,
+        spikeRenderLinePipeline,
+        spikeRenderCirclePipeline,
+        floorAvgPipeline,
+        floorAvgFinalizePipeline,
+        naptClassifyPipeline,
+        naptClassifyFinalizePipeline,
+        naptDetectPipeline,
+        naptTemporalPipeline,
+      ] = await Promise.all([
+        pipelineLineTask,
+        pipelineFillTask,
+        resamplePipelineTask,
+        dcSpikeComputePipelineTask,
+        spikeComputePipelineTask,
+        spikeRenderLinePipelineTask,
+        spikeRenderCirclePipelineTask,
+        floorAvgPipelineTask,
+        floorAvgFinalizePipelineTask,
+        naptClassifyPipelineTask,
+        naptClassifyFinalizePipelineTask,
+        naptDetectPipelineTask,
+        naptTemporalPipelineTask,
+      ]).catch(error => {
+        for (const buffer of allocatedBuffers) buffer.destroy();
+        throw error;
+      });
+
       return {
         canvas,
         device,
         format,
         ctx,
         uniformBuffer,
+        dummyWaveformBuffer,
         pipelineLine,
         pipelineFill,
         bindGroup,
@@ -977,9 +1022,9 @@ export function useDrawWebGPUFFTSignal() {
         spikeRenderBindGroupLayout,
         spikeBuffer: null,
         spikeCountBuffer: null,
-        spikeCountReadbackBuffer: null,
-        spikeCountReadbackInFlight: false,
-        lastSpikeCountReadbackMs: 0,
+        spikeResultsReadbackBuffer,
+        spikeResultsReadbackInFlight: false,
+        lastSpikeResultsReadbackMs: 0,
         lastReportedSpikeCount: 0,
         spikeParamsBuffer,
         spikeRecoveryParamsBuffer,
@@ -999,27 +1044,22 @@ export function useDrawWebGPUFFTSignal() {
         naptClassifyBindGroup: null,
         naptClassifyParamsBuffer,
         naptClassifyResultBuffer,
-        naptClassifyReadbackBuffer,
-        naptClassifyReadbackInFlight: false,
         spikeMetricsBuffer,
-        spikeMetricsReadbackBuffer,
         naptDetectPipeline,
         naptDetectBindGroupLayout,
         naptDetectBindGroup: null,
         naptDecisionBuffer,
-        naptDecisionReadbackBuffer,
         naptTemporalPipeline,
         naptTemporalBindGroupLayout,
         naptTemporalBindGroup: null,
         naptTemporalHistoryBuffer,
         naptTemporalParamsBuffer,
         naptTemporalDecisionBuffer,
-        naptTemporalReadbackBuffer,
         naptTemporalHistoryIndex: 0,
         naptTemporalHistoryCount: 0,
-        naptTemporalReadbackInFlight: false,
         naptTemporalFrequencyMin: Number.NaN,
         naptTemporalFrequencyMax: Number.NaN,
+        naptTemporalAnalysisScope: null,
         naptClassifierShaderFingerprint: NAPT_CLASSIFIER_SHADER_FINGERPRINT,
         scratchSpikeParamsAB,
         scratchSpikeParamsU32,
@@ -1058,6 +1098,9 @@ export function useDrawWebGPUFFTSignal() {
         fillColor = SHADOW_COLOR,
         nodePreview = false,
         showSpikeOverlay = false,
+        analyzeSpikeOverlay = showSpikeOverlay,
+        advanceSpikeHistory = analyzeSpikeOverlay,
+        analysisScope,
         onSpikeCount,
         onSpikeAnalysis,
         reservedBottomPx = 0,
@@ -1065,9 +1108,6 @@ export function useDrawWebGPUFFTSignal() {
         isDotted = false,
         removeDcSpike = false,
       } = options;
-
-      onSpikeCountRef.current = onSpikeCount;
-      onSpikeAnalysisRef.current = onSpikeAnalysis;
 
       // Background color from CSS variable - not configurable per-call to ensure
       // snapshot consistency (snapshots capture waveform data, not background)
@@ -1083,6 +1123,8 @@ export function useDrawWebGPUFFTSignal() {
       ) {
         const staleState = rendererRef.current;
         rendererRef.current = null;
+        initializationRef.current = null;
+        rendererGenerationRef.current++;
         destroyRendererResources(staleState);
       }
 
@@ -1097,6 +1139,8 @@ export function useDrawWebGPUFFTSignal() {
       ) {
         const staleState = rendererRef.current;
         rendererRef.current = null;
+        initializationRef.current = null;
+        rendererGenerationRef.current++;
         destroyRendererResources(staleState);
         lastDataRef.current = null;
       }
@@ -1105,9 +1149,24 @@ export function useDrawWebGPUFFTSignal() {
         if (!canvas || !device || !format) return false;
 
         try {
-          const nextState = createFFTWebGPUState(canvas, device, format);
-          if (!nextState) return false;
+          const drawRevision = ++drawRevisionRef.current;
+          const generation = rendererGenerationRef.current;
+          let initialization = initializationRef.current;
+          if (!initialization || initialization.device !== device || initialization.format !== format) {
+            const promise = createFFTWebGPUState(canvas, device, format);
+            initialization = { device, format, promise };
+            initializationRef.current = initialization;
+            // Cleanup or device replacement may happen while compilation is pending.
+            void promise.then(state => {
+              if (state && (rendererGenerationRef.current !== generation || initializationRef.current !== initialization)) {
+                destroyRendererResources(state);
+              }
+            }).catch(() => {});
+          }
+          const nextState = await initialization.promise;
+          if (!nextState || generation !== rendererGenerationRef.current || initializationRef.current !== initialization) return false;
           rendererRef.current = nextState;
+          if (drawRevision !== drawRevisionRef.current) return false;
         } catch (error) {
           console.error("Failed to create WebGPU FFT renderer:", error);
           return false;
@@ -1151,6 +1210,7 @@ export function useDrawWebGPUFFTSignal() {
         const displayWidth = Math.max(1, Math.floor(parentWidth - marginPx));
 
         const srcLen = waveformData.length;
+        const sourceRange = sourceFrequencyRange ?? frequencyRange;
         let buffersChanged = false;
 
         if (state.removeDcSpike !== removeDcSpike) {
@@ -1161,10 +1221,15 @@ export function useDrawWebGPUFFTSignal() {
         // A retune changes the normalized capture span. Do not let history
         // from the previous span vote on the new one; the one-frame baseline
         // remains available immediately while the new temporal window warms.
-        if (
-          state.naptTemporalFrequencyMin !== frequencyRange.min ||
-          state.naptTemporalFrequencyMax !== frequencyRange.max
-        ) {
+        if (shouldResetSpectrumSpikeHistory({
+          previousScope: state.naptTemporalAnalysisScope,
+          nextScope: analysisScope ?? "",
+          previousRange: {
+            min: state.naptTemporalFrequencyMin,
+            max: state.naptTemporalFrequencyMax,
+          },
+          nextRange: sourceRange,
+        })) {
           state.naptTemporalHistoryIndex = 0;
           state.naptTemporalHistoryCount = 0;
           state.device.queue.writeBuffer(
@@ -1172,8 +1237,9 @@ export function useDrawWebGPUFFTSignal() {
             0,
             new Uint32Array(NAPT_TEMPORAL_HISTORY_LENGTH * 10),
           );
-          state.naptTemporalFrequencyMin = frequencyRange.min;
-          state.naptTemporalFrequencyMax = frequencyRange.max;
+          state.naptTemporalFrequencyMin = sourceRange.min;
+          state.naptTemporalFrequencyMax = sourceRange.max;
+          state.naptTemporalAnalysisScope = analysisScope ?? "";
         }
 
         // --- Resample input buffer: recreate when waveform length changes ---
@@ -1287,10 +1353,6 @@ export function useDrawWebGPUFFTSignal() {
               GPUBufferUsage.STORAGE |
               GPUBufferUsage.COPY_DST |
               GPUBufferUsage.COPY_SRC,
-          });
-          state.spikeCountReadbackBuffer = state.device.createBuffer({
-            size: 4,
-            usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
           });
         }
 
@@ -1456,7 +1518,6 @@ export function useDrawWebGPUFFTSignal() {
           true,
         );
         state.scratchResampleParamsView.setUint32(12, 0, true);
-        const sourceRange = sourceFrequencyRange ?? frequencyRange;
         state.scratchResampleParamsView.setFloat32(16, sourceRange.min, true);
         state.scratchResampleParamsView.setFloat32(20, sourceRange.max, true);
         state.scratchResampleParamsView.setFloat32(
@@ -1470,15 +1531,21 @@ export function useDrawWebGPUFFTSignal() {
           true,
         );
         state.scratchResampleParamsView.setFloat32(32, fftMin, true);
-        state.scratchResampleParamsView.setFloat32(36, 0, true);
-        state.scratchResampleParamsView.setFloat32(40, 0, true);
-        state.scratchResampleParamsView.setFloat32(44, 0, true);
+        // A display pixel represents a frequency interval, not a point. Give
+        // the edge pixel half its own bandwidth of support so Float32 rounding
+        // cannot turn a moving acquisition boundary into a one-pixel floor
+        // seam. Larger uncovered ranges still remain at the noise floor.
+        writeResampleEdgeCoverageParams(
+          state.scratchResampleParamsView,
+          frequencyRange,
+          displayWidth,
+        );
         state.device.queue.writeBuffer(
           state.resampleParamsBuffer,
           0,
           state.scratchResampleParamsAB,
         );
-        if (state.spikeParamsBuffer) {
+        if (analyzeSpikeOverlay && state.spikeParamsBuffer) {
           state.device.queue.writeBuffer(
             state.spikeParamsBuffer,
             0,
@@ -1491,31 +1558,33 @@ export function useDrawWebGPUFFTSignal() {
             state.scratchSpikeParamsAB,
           );
         }
-        state.scratchNaptClassifyParamsView.setUint32(0, displayWidth, true);
-        state.scratchNaptClassifyParamsView.setUint32(4, srcLen, true);
-        state.scratchNaptClassifyParamsView.setFloat32(
-          8,
-          frequencyRange.min,
-          true,
-        );
-        state.scratchNaptClassifyParamsView.setFloat32(
-          12,
-          frequencyRange.max,
-          true,
-        );
-        state.device.queue.writeBuffer(
-          state.naptClassifyParamsBuffer,
-          0,
-          state.scratchNaptClassifyParamsAB,
-        );
-        if (state.spikeCountBuffer) {
+        if (analyzeSpikeOverlay) {
+          state.scratchNaptClassifyParamsView.setUint32(0, displayWidth, true);
+          state.scratchNaptClassifyParamsView.setUint32(4, srcLen, true);
+          state.scratchNaptClassifyParamsView.setFloat32(
+            8,
+            sourceRange.min,
+            true,
+          );
+          state.scratchNaptClassifyParamsView.setFloat32(
+            12,
+            sourceRange.max,
+            true,
+          );
+          state.device.queue.writeBuffer(
+            state.naptClassifyParamsBuffer,
+            0,
+            state.scratchNaptClassifyParamsAB,
+          );
+        }
+        if (analyzeSpikeOverlay && state.spikeCountBuffer) {
           state.device.queue.writeBuffer(
             state.spikeCountBuffer,
             0,
             state.scratchZeroCount,
           );
         }
-        if (showSpikeOverlay) {
+        if (advanceSpikeHistory) {
           state.scratchNaptTemporalParams[0] = NAPT_TEMPORAL_HISTORY_LENGTH;
           state.scratchNaptTemporalParams[1] = state.naptTemporalHistoryIndex;
           state.scratchNaptTemporalParams[2] = state.naptTemporalHistoryCount;
@@ -1530,15 +1599,22 @@ export function useDrawWebGPUFFTSignal() {
         // --- Build command encoder: compute (resample → spikes) then render ---
         const nowMs =
           typeof performance !== "undefined" ? performance.now() : Date.now();
-        const shouldReadSpikeAnalysis =
-          showSpikeOverlay &&
-          onSpikeAnalysis &&
-          !state.naptClassifyReadbackInFlight &&
-          !state.naptTemporalReadbackInFlight &&
-          nowMs - state.lastSpikeCountReadbackMs >= 250;
+        const shouldReadSpikeResults =
+          analyzeSpikeOverlay &&
+          (onSpikeAnalysis || onSpikeCount) &&
+          !state.spikeResultsReadbackInFlight &&
+          nowMs - state.lastSpikeResultsReadbackMs >= 250;
+        const shouldReadSpikeAnalysis = shouldReadSpikeResults && !!onSpikeAnalysis;
+        const shouldReadSpikeCount = shouldReadSpikeResults && !!onSpikeCount;
+        // Keep results attached to the frame/view that encoded the readback.
+        // A later pan may replace the callback before mapAsync resolves.
+        const spikeAnalysisForReadback = onSpikeAnalysis;
+        const spikeCountForReadback = onSpikeCount;
+        const analysisScopeForReadback = analysisScope ?? "";
+        const renderSubmitStartedAt = browserPipelineMetrics.startTiming();
         const encoder = state.device.createCommandEncoder();
 
-        if (showSpikeOverlay) {
+        if (analyzeSpikeOverlay) {
           encoder.clearBuffer(state.floorAvgResultBuffer);
           encoder.clearBuffer(state.naptClassifyResultBuffer);
         }
@@ -1554,7 +1630,7 @@ export function useDrawWebGPUFFTSignal() {
         computePass.dispatchWorkgroups(Math.ceil(displayWidth / 64));
 
         if (
-          showSpikeOverlay &&
+          analyzeSpikeOverlay &&
           state.floorAvgBindGroup &&
           state.spikeComputeBindGroup &&
           state.spikeRecoveryBindGroup &&
@@ -1587,69 +1663,59 @@ export function useDrawWebGPUFFTSignal() {
           computePass.setPipeline(state.naptDetectPipeline);
           computePass.setBindGroup(0, state.naptDetectBindGroup);
           computePass.dispatchWorkgroups(1);
-          computePass.setPipeline(state.naptTemporalPipeline);
-          computePass.setBindGroup(0, state.naptTemporalBindGroup);
-          computePass.dispatchWorkgroups(1);
+          if (advanceSpikeHistory) {
+            computePass.setPipeline(state.naptTemporalPipeline);
+            computePass.setBindGroup(0, state.naptTemporalBindGroup);
+            computePass.dispatchWorkgroups(1);
 
-          state.naptTemporalHistoryIndex =
-            (state.naptTemporalHistoryIndex + 1) % NAPT_TEMPORAL_HISTORY_LENGTH;
-          state.naptTemporalHistoryCount = Math.min(
-            NAPT_TEMPORAL_HISTORY_LENGTH,
-            state.naptTemporalHistoryCount + 1,
-          );
+            state.naptTemporalHistoryIndex =
+              (state.naptTemporalHistoryIndex + 1) % NAPT_TEMPORAL_HISTORY_LENGTH;
+            state.naptTemporalHistoryCount = Math.min(
+              NAPT_TEMPORAL_HISTORY_LENGTH,
+              state.naptTemporalHistoryCount + 1,
+            );
+          }
         }
         computePass.end();
 
-        if (shouldReadSpikeAnalysis) {
+        if (shouldReadSpikeResults) {
           encoder.copyBufferToBuffer(
             state.naptClassifyResultBuffer,
             0,
-            state.naptClassifyReadbackBuffer,
-            0,
-            160,
+            state.spikeResultsReadbackBuffer,
+            SPIKE_CLASSIFIER_RESULT_OFFSET,
+            SPIKE_CLASSIFIER_RESULT_BYTES,
           );
           encoder.copyBufferToBuffer(
             state.naptDecisionBuffer,
             0,
-            state.naptDecisionReadbackBuffer,
-            0,
-            8,
+            state.spikeResultsReadbackBuffer,
+            SPIKE_DECISION_RESULT_OFFSET,
+            SPIKE_DECISION_RESULT_BYTES,
           );
           encoder.copyBufferToBuffer(
             state.naptTemporalDecisionBuffer,
             0,
-            state.naptTemporalReadbackBuffer,
-            0,
-            64,
+            state.spikeResultsReadbackBuffer,
+            SPIKE_TEMPORAL_RESULT_OFFSET,
+            SPIKE_TEMPORAL_RESULT_BYTES,
           );
           encoder.copyBufferToBuffer(
             state.spikeMetricsBuffer,
             0,
-            state.spikeMetricsReadbackBuffer,
-            0,
-            MAX_GPU_SPIKES * 16,
+            state.spikeResultsReadbackBuffer,
+            SPIKE_METRICS_RESULT_OFFSET,
+            SPIKE_METRICS_RESULT_BYTES,
           );
-          state.naptClassifyReadbackInFlight = true;
-          state.naptTemporalReadbackInFlight = true;
-        }
-
-        const shouldReadSpikeCount =
-          showSpikeOverlay &&
-          onSpikeCount &&
-          state.spikeCountBuffer &&
-          state.spikeCountReadbackBuffer &&
-          !state.spikeCountReadbackInFlight &&
-          nowMs - state.lastSpikeCountReadbackMs >= 250;
-        if (shouldReadSpikeCount) {
           encoder.copyBufferToBuffer(
             state.spikeCountBuffer!,
             0,
-            state.spikeCountReadbackBuffer!,
-            0,
+            state.spikeResultsReadbackBuffer,
+            SPIKE_COUNT_RESULT_OFFSET,
             4,
           );
-          state.spikeCountReadbackInFlight = true;
-          state.lastSpikeCountReadbackMs = nowMs;
+          state.spikeResultsReadbackInFlight = true;
+          state.lastSpikeResultsReadbackMs = nowMs;
         } else if (
           !showSpikeOverlay &&
           onSpikeCount &&
@@ -1681,12 +1747,9 @@ export function useDrawWebGPUFFTSignal() {
         const [fillR, fillG, fillB, fillA] = cachedParseCssColor(fillColor);
 
         // Pack uniforms into Float32Array (layout must match shader)
-        // [0-3]: plot bounds (minX, minY, maxX, maxY)
-        // [4-5]: dB range (min, max)
-        // [6]:   display width (resampled waveform length for FFT shader)
-        // [7]:   source waveform length (raw bin count, for spike index→x mapping)
-        // [8-11]: line color RGBA
-        // [12-15]: fill color RGBA
+        // [0-15]: spectrum plot, dB, and color uniforms
+        // [16-19]: acquisition min/max and viewport min/max for spike projection
+        // [20]: mirror flag (the remaining components are padding)
         state.uniformValues[0] = plotMinX;
         state.uniformValues[1] = plotMinY;
         state.uniformValues[2] = plotMaxX;
@@ -1708,6 +1771,11 @@ export function useDrawWebGPUFFTSignal() {
         state.uniformValues[13] = fillG;
         state.uniformValues[14] = fillB;
         state.uniformValues[15] = fillA;
+        state.uniformValues[16] = sourceRange.min;
+        state.uniformValues[17] = sourceRange.max;
+        state.uniformValues[18] = frequencyRange.min;
+        state.uniformValues[19] = frequencyRange.max;
+        state.uniformValues[20] = mirrorEnabled ? 1 : 0;
 
         state.device.queue.writeBuffer(
           state.uniformBuffer,
@@ -1747,9 +1815,9 @@ export function useDrawWebGPUFFTSignal() {
         if (showSpikeOverlay && state.spikeRenderBindGroup) {
           pass.setBindGroup(0, state.spikeRenderBindGroup);
           pass.setPipeline(state.spikeRenderLinePipeline);
-          pass.draw(2, MAX_GPU_SPIKES);
+          pass.draw(2, MAX_GPU_SPIKES * 2);
           pass.setPipeline(state.spikeRenderCirclePipeline);
-          pass.draw(6, MAX_GPU_SPIKES);
+          pass.draw(6, MAX_GPU_SPIKES * 2);
         }
 
         // Overlays on top (frequency markers)
@@ -1761,278 +1829,211 @@ export function useDrawWebGPUFFTSignal() {
           spikesOverlayRenderer.renderInPass(pass);
         }
         pass.end();
+        const gpuQueueStartedAt =
+          renderSubmitStartedAt === null
+            ? null
+            : browserPipelineMetrics.startTiming();
         state.device.queue.submit([encoder.finish()]);
+        browserPipelineMetrics.finishTiming("renderSubmit", renderSubmitStartedAt);
+        if (gpuQueueStartedAt !== null) {
+          void state.device.queue.onSubmittedWorkDone().then(
+            () => browserPipelineMetrics.finishTiming("gpuQueueCompletion", gpuQueueStartedAt),
+            () => browserPipelineMetrics.finishTiming("gpuQueueCompletion", gpuQueueStartedAt),
+          );
+        }
+        // These buffers may still be referenced by submitted commands. Release
+        // them once that work completes instead of retaining every resize.
+        if (retiredBuffersRef.current.length > 0) {
+          const retired = retiredBuffersRef.current.splice(0);
+          const release = () => { for (const buffer of retired) buffer.destroy(); };
+          void state.device.queue.onSubmittedWorkDone().then(release, release);
+        }
 
-        if (shouldReadSpikeCount && state.spikeCountReadbackBuffer) {
-          const readbackBuffer = state.spikeCountReadbackBuffer;
+        if (shouldReadSpikeResults) {
+          const readbackBuffer = state.spikeResultsReadbackBuffer;
           void readbackBuffer
             .mapAsync(GPUMapMode.READ)
             .then(() => {
               const mapped = readbackBuffer.getMappedRange();
-              const count = Math.min(
-                new Uint32Array(mapped)[0] ?? 0,
-                MAX_GPU_SPIKES,
-              );
-              readbackBuffer.unmap();
-              state.spikeCountReadbackInFlight = false;
-              if (count !== state.lastReportedSpikeCount) {
-                state.lastReportedSpikeCount = count;
-                onSpikeCountRef.current?.(count);
+              try {
+                if (
+                  !shouldAcceptSpectrumSpikeAnalysisResult(
+                    analysisScopeForReadback,
+                    state.naptTemporalAnalysisScope ?? "",
+                  )
+                ) {
+                  return;
+                }
+                if (shouldReadSpikeCount) {
+                  const count = Math.min(
+                    new DataView(mapped, SPIKE_COUNT_RESULT_OFFSET, 4).getUint32(0, true),
+                    MAX_GPU_SPIKES,
+                  );
+                  if (count !== state.lastReportedSpikeCount) {
+                    state.lastReportedSpikeCount = count;
+                    spikeCountForReadback?.(count);
+                  }
+                }
+
+                if (shouldReadSpikeAnalysis) {
+                  const result = new DataView(
+                    mapped,
+                    SPIKE_CLASSIFIER_RESULT_OFFSET,
+                    SPIKE_CLASSIFIER_RESULT_BYTES,
+                  );
+                  const decision = new DataView(
+                    mapped,
+                    SPIKE_DECISION_RESULT_OFFSET,
+                    SPIKE_DECISION_RESULT_BYTES,
+                  );
+                  const temporal = new DataView(
+                    mapped,
+                    SPIKE_TEMPORAL_RESULT_OFFSET,
+                    SPIKE_TEMPORAL_RESULT_BYTES,
+                  );
+                  const floorDbm = result.getFloat32(40, true);
+                  const aboveFloorFraction = result.getFloat32(44, true);
+                  const count = Math.min(result.getUint32(52, true), MAX_GPU_SPIKES);
+                  const suspensionBridgeScore = result.getFloat32(56, true);
+                  const clumpCount = result.getUint32(60, true);
+                  const bridgeWidthScore = result.getFloat32(64, true);
+                  const bridgeShoulderScore = result.getFloat32(68, true);
+                  const uDipScore = result.getFloat32(72, true);
+                  const floorRelativePowerScore = result.getFloat32(76, true);
+                  const temporalStability = result.getFloat32(80, true);
+                  const bandwidthPrior = result.getFloat32(84, true);
+                  const envelopeFitScore = result.getFloat32(88, true);
+                  const envelopeResidualScore = result.getFloat32(92, true);
+                  const envelopeSupportCount = result.getUint32(96, true);
+                  const sincPenaltyScore = result.getFloat32(100, true);
+                  const unimodalBridgeScore = result.getFloat32(112, true);
+                  const partialBridgeScore = result.getFloat32(116, true);
+                  const apexProminenceScore = result.getFloat32(120, true);
+                  const shoulderSymmetryScore = result.getFloat32(124, true);
+                  const captureQualityScore = result.getFloat32(128, true);
+                  const spacingHzRaw = result.getFloat32(132, true);
+                  const spacingScore = result.getFloat32(136, true);
+                  const spacingSupport = result.getFloat32(140, true);
+                  const spacingToleranceHzRaw = result.getFloat32(144, true);
+                  const spikeValleyFillScore = result.getFloat32(148, true);
+                  const broadFloorVariationScore = result.getFloat32(152, true);
+                  const frameInterferenceScore = result.getFloat32(156, true);
+                  const spacingHz = spacingHzRaw > 0 ? spacingHzRaw : null;
+                  const spacingToleranceHz = spacingToleranceHzRaw > 0
+                    ? spacingToleranceHzRaw
+                    : null;
+                  const baselineIsNapt = decision.getUint32(0, true) !== 0;
+                  const baselineConfidence = decision.getFloat32(4, true);
+                  const temporalIsNapt = advanceSpikeHistory
+                    ? temporal.getUint32(4, true) !== 0
+                    : baselineIsNapt;
+                  const temporalConfidence = advanceSpikeHistory
+                    ? temporal.getFloat32(12, true)
+                    : baselineConfidence;
+                  const multiFramePersistence = advanceSpikeHistory
+                    ? temporal.getFloat32(16, true)
+                    : 0;
+                  const multiFrameBridgeScore = advanceSpikeHistory
+                    ? temporal.getFloat32(20, true)
+                    : 0;
+                  const multiFrameUDipScore = advanceSpikeHistory
+                    ? temporal.getFloat32(24, true)
+                    : 0;
+                  const multiFrameFrameCount = advanceSpikeHistory
+                    ? temporal.getUint32(28, true)
+                    : 0;
+                  const multiFrameUnimodalBridgeScore = advanceSpikeHistory
+                    ? temporal.getFloat32(32, true)
+                    : 0;
+                  const multiFramePartialBridgeScore = advanceSpikeHistory
+                    ? temporal.getFloat32(36, true)
+                    : 0;
+                  const multiFrameApexProminenceScore = advanceSpikeHistory
+                    ? temporal.getFloat32(40, true)
+                    : 0;
+                  const multiFrameShoulderSymmetryScore = advanceSpikeHistory
+                    ? temporal.getFloat32(44, true)
+                    : 0;
+                  const multiFrameSincPenaltyScore = advanceSpikeHistory
+                    ? temporal.getFloat32(48, true)
+                    : 0;
+                  const multiFrameCoalescingScore = advanceSpikeHistory
+                    ? temporal.getFloat32(52, true)
+                    : 0;
+                  const interferenceScore = advanceSpikeHistory
+                    ? temporal.getFloat32(56, true)
+                    : 0;
+                  const interferenceEvidenceFrames = advanceSpikeHistory
+                    ? temporal.getUint32(60, true)
+                    : 0;
+                  const values = new DataView(
+                    mapped,
+                    SPIKE_METRICS_RESULT_OFFSET,
+                    SPIKE_METRICS_RESULT_BYTES,
+                  );
+                  const spikes = Array.from({ length: count }, (_, index) => {
+                    const offset = index * 16;
+                    return {
+                      index: values.getUint32(offset + 8, true),
+                      frequencyHz: values.getFloat32(offset, true),
+                      powerDbm: values.getFloat32(offset + 4, true),
+                    };
+                  }).sort((a, b) => a.index - b.index);
+                  spikeAnalysisForReadback?.({
+                    isNapt: temporalIsNapt,
+                    confidence: temporalConfidence,
+                    baselineIsNapt,
+                    baselineConfidence,
+                    multiFrameIsNapt: temporalIsNapt,
+                    multiFrameConfidence: temporalConfidence,
+                    multiFramePersistence,
+                    multiFrameFrameCount,
+                    multiFrameBridgeScore,
+                    multiFrameUDipScore,
+                    multiFrameUnimodalBridgeScore,
+                    multiFramePartialBridgeScore,
+                    multiFrameApexProminenceScore,
+                    multiFrameShoulderSymmetryScore,
+                    multiFrameSincPenaltyScore,
+                    multiFrameCoalescingScore,
+                    aboveFloorFraction,
+                    floorDbm,
+                    suspensionBridgeScore,
+                    clumpCount,
+                    bridgeWidthScore,
+                    bridgeShoulderScore,
+                    uDipScore,
+                    floorRelativePowerScore,
+                    temporalStability,
+                    bandwidthPrior,
+                    envelopeFitScore,
+                    envelopeResidualScore,
+                    envelopeSupportCount,
+                    sincPenaltyScore,
+                    unimodalBridgeScore,
+                    partialBridgeScore,
+                    apexProminenceScore,
+                    shoulderSymmetryScore,
+                    captureQualityScore,
+                    spacingHz,
+                    spacingToleranceHz,
+                    spacingScore,
+                    spacingSupport,
+                    spikeValleyFillScore,
+                    broadFloorVariationScore,
+                    interferenceScore,
+                    frameInterferenceScore,
+                    interferenceEvidenceFrames,
+                    spikes,
+                  });
+                }
+              } finally {
+                readbackBuffer.unmap();
+                state.spikeResultsReadbackInFlight = false;
               }
             })
             .catch(() => {
-              state.spikeCountReadbackInFlight = false;
-            });
-        }
-        if (shouldReadSpikeAnalysis) {
-          const resultBuffer = state.naptClassifyReadbackBuffer;
-          const spikeBuffer = state.spikeMetricsReadbackBuffer;
-          void resultBuffer
-            .mapAsync(GPUMapMode.READ)
-            .then(() => {
-              const result = new DataView(resultBuffer.getMappedRange());
-              const floorDbm = result.getFloat32(40, true);
-              const aboveFloorFraction = result.getFloat32(44, true);
-              const periodicity = result.getFloat32(48, true);
-              const count = Math.min(
-                result.getUint32(52, true),
-                MAX_GPU_SPIKES,
-              );
-              const suspensionBridgeScore = result.getFloat32(56, true);
-              const clumpCount = result.getUint32(60, true);
-              const bridgeWidthScore = result.getFloat32(64, true);
-              const bridgeShoulderScore = result.getFloat32(68, true);
-              const uDipScore = result.getFloat32(72, true);
-              const floorRelativePowerScore = result.getFloat32(76, true);
-              const temporalStability = result.getFloat32(80, true);
-              const bandwidthPrior = result.getFloat32(84, true);
-              const envelopeFitScore = result.getFloat32(88, true);
-              const envelopeResidualScore = result.getFloat32(92, true);
-              const envelopeSupportCount = result.getUint32(96, true);
-              const sincPenaltyScore = result.getFloat32(100, true);
-              const unimodalBridgeScore = result.getFloat32(112, true);
-              const partialBridgeScore = result.getFloat32(116, true);
-              const apexProminenceScore = result.getFloat32(120, true);
-              const shoulderSymmetryScore = result.getFloat32(124, true);
-              const captureQualityScore = result.getFloat32(128, true);
-              const spacingHzRaw = result.getFloat32(132, true);
-              const spacingScore = result.getFloat32(136, true);
-              const spacingSupport = result.getFloat32(140, true);
-              const spacingToleranceHzRaw = result.getFloat32(144, true);
-              const spikeValleyFillScore = result.getFloat32(148, true);
-              const broadFloorVariationScore = result.getFloat32(152, true);
-              const frameInterferenceScore = result.getFloat32(156, true);
-              const spacingHz = spacingHzRaw > 0 ? spacingHzRaw : null;
-              const spacingToleranceHz =
-                spacingToleranceHzRaw > 0 ? spacingToleranceHzRaw : null;
-              resultBuffer.unmap();
-              return state.naptDecisionReadbackBuffer
-                .mapAsync(GPUMapMode.READ)
-                .then(() => {
-                  const decision = new DataView(
-                    state.naptDecisionReadbackBuffer.getMappedRange(),
-                  );
-                  const baselineIsNapt = decision.getUint32(0, true) !== 0;
-                  const baselineConfidence = decision.getFloat32(4, true);
-                  state.naptDecisionReadbackBuffer.unmap();
-                  return state.naptTemporalReadbackBuffer
-                    .mapAsync(GPUMapMode.READ)
-                    .then(() => {
-                      const temporal = new DataView(
-                        state.naptTemporalReadbackBuffer.getMappedRange(),
-                      );
-                      const temporalIsNapt = temporal.getUint32(4, true) !== 0;
-                      const temporalConfidence = temporal.getFloat32(12, true);
-                      const multiFramePersistence = temporal.getFloat32(
-                        16,
-                        true,
-                      );
-                      const multiFrameBridgeScore = temporal.getFloat32(
-                        20,
-                        true,
-                      );
-                      const multiFrameUDipScore = temporal.getFloat32(24, true);
-                      const multiFrameFrameCount = temporal.getUint32(28, true);
-                      const multiFrameUnimodalBridgeScore = temporal.getFloat32(
-                        32,
-                        true,
-                      );
-                      const multiFramePartialBridgeScore = temporal.getFloat32(
-                        36,
-                        true,
-                      );
-                      const multiFrameApexProminenceScore = temporal.getFloat32(
-                        40,
-                        true,
-                      );
-                      const multiFrameShoulderSymmetryScore =
-                        temporal.getFloat32(44, true);
-                      const multiFrameSincPenaltyScore = temporal.getFloat32(
-                        48,
-                        true,
-                      );
-                      const multiFrameCoalescingScore = temporal.getFloat32(
-                        52,
-                        true,
-                      );
-                      const interferenceScore = temporal.getFloat32(56, true);
-                      const interferenceEvidenceFrames = temporal.getUint32(
-                        60,
-                        true,
-                      );
-                      state.naptTemporalReadbackBuffer.unmap();
-                      return spikeBuffer.mapAsync(GPUMapMode.READ).then(() => ({
-                        floorDbm,
-                        confidence: temporalConfidence,
-                        baselineIsNapt,
-                        baselineConfidence,
-                        multiFrameIsNapt: temporalIsNapt,
-                        multiFrameConfidence: temporalConfidence,
-                        multiFramePersistence,
-                        multiFrameFrameCount,
-                        multiFrameBridgeScore,
-                        multiFrameUDipScore,
-                        multiFrameUnimodalBridgeScore,
-                        multiFramePartialBridgeScore,
-                        multiFrameApexProminenceScore,
-                        multiFrameShoulderSymmetryScore,
-                        multiFrameSincPenaltyScore,
-                        multiFrameCoalescingScore,
-                        suspensionBridgeScore,
-                        clumpCount,
-                        bridgeWidthScore,
-                        bridgeShoulderScore,
-                        uDipScore,
-                        floorRelativePowerScore,
-                        temporalStability,
-                        bandwidthPrior,
-                        envelopeFitScore,
-                        envelopeResidualScore,
-                        envelopeSupportCount,
-                        sincPenaltyScore,
-                        unimodalBridgeScore,
-                        partialBridgeScore,
-                        apexProminenceScore,
-                        shoulderSymmetryScore,
-                        captureQualityScore,
-                        spacingHz,
-                        spacingToleranceHz,
-                        spacingScore,
-                        spacingSupport,
-                        spikeValleyFillScore,
-                        broadFloorVariationScore,
-                        interferenceScore,
-                        frameInterferenceScore,
-                        interferenceEvidenceFrames,
-                        aboveFloorFraction,
-                        periodicity,
-                        isNapt: temporalIsNapt,
-                        count,
-                        data: spikeBuffer.getMappedRange(),
-                      }));
-                    });
-                });
-            })
-            .then(
-              ({
-                floorDbm,
-                confidence,
-                baselineIsNapt,
-                baselineConfidence,
-                multiFrameIsNapt,
-                multiFrameConfidence,
-                multiFramePersistence,
-                multiFrameFrameCount,
-                multiFrameBridgeScore,
-                multiFrameUDipScore,
-                multiFrameUnimodalBridgeScore,
-                multiFramePartialBridgeScore,
-                multiFrameApexProminenceScore,
-                multiFrameShoulderSymmetryScore,
-                multiFrameSincPenaltyScore,
-                multiFrameCoalescingScore,
-                suspensionBridgeScore,
-                clumpCount,
-                bridgeWidthScore,
-                bridgeShoulderScore,
-                uDipScore,
-                floorRelativePowerScore,
-                temporalStability,
-                bandwidthPrior,
-                envelopeFitScore,
-                envelopeResidualScore,
-                envelopeSupportCount,
-                sincPenaltyScore,
-                unimodalBridgeScore,
-                partialBridgeScore,
-                apexProminenceScore,
-                shoulderSymmetryScore,
-                captureQualityScore,
-                aboveFloorFraction,
-                periodicity,
-                isNapt,
-                count,
-                data,
-              }) => {
-                const values = new DataView(data);
-                const spikes = Array.from({ length: count }, (_, index) => {
-                  const offset = index * 16;
-                  const frequencyHz = values.getFloat32(offset, true);
-                  const powerDbm = values.getFloat32(offset + 4, true);
-                  const rawIndex = values.getUint32(offset + 8, true);
-                  return {
-                    index: rawIndex,
-                    frequencyHz,
-                    powerDbm,
-                  };
-                }).sort((a, b) => a.index - b.index);
-                spikeBuffer.unmap();
-                state.naptClassifyReadbackInFlight = false;
-                state.naptTemporalReadbackInFlight = false;
-                onSpikeAnalysisRef.current?.({
-                  isNapt,
-                  confidence,
-                  baselineIsNapt,
-                  baselineConfidence,
-                  multiFrameIsNapt,
-                  multiFrameConfidence,
-                  multiFramePersistence,
-                  multiFrameFrameCount,
-                  multiFrameBridgeScore,
-                  multiFrameUDipScore,
-                  multiFrameUnimodalBridgeScore,
-                  multiFramePartialBridgeScore,
-                  multiFrameApexProminenceScore,
-                  multiFrameShoulderSymmetryScore,
-                  multiFrameSincPenaltyScore,
-                  multiFrameCoalescingScore,
-                  aboveFloorFraction,
-                  floorDbm,
-                  suspensionBridgeScore,
-                  clumpCount,
-                  bridgeWidthScore,
-                  bridgeShoulderScore,
-                  uDipScore,
-                  floorRelativePowerScore,
-                  temporalStability,
-                  bandwidthPrior,
-                  envelopeFitScore,
-                  envelopeResidualScore,
-                  envelopeSupportCount,
-                  sincPenaltyScore,
-                  unimodalBridgeScore,
-                  partialBridgeScore,
-                  apexProminenceScore,
-                  shoulderSymmetryScore,
-                  captureQualityScore,
-                  spikes,
-                });
-                void periodicity;
-              },
-            )
-            .catch(() => {
-              state.naptClassifyReadbackInFlight = false;
-              state.naptTemporalReadbackInFlight = false;
+              state.spikeResultsReadbackInFlight = false;
             });
         }
         return true;
@@ -2045,6 +2046,8 @@ export function useDrawWebGPUFFTSignal() {
   );
 
   const cleanup = useCallback(() => {
+    rendererGenerationRef.current++;
+    initializationRef.current = null;
     flushRetiredBuffers();
     const state = rendererRef.current;
     if (state) {

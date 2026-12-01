@@ -29,7 +29,7 @@ import {
 import { useSpectrumStore } from "@n-apt/spectrum/hooks/useSpectrumStore";
 import { getLiveFrameRefForSource } from "@n-apt/app/infrastructure/visualization/frameRuntime";
 import { buildSdrLimitMarkers } from "@n-apt/math/sdrLimitMarkers";
-import { getSourceViewStorageKeyForSource } from "@n-apt/spectrum/public/sourcePersistence";
+import { getVisualizerSessionKey } from "@n-apt/spectrum/public/sourcePersistence";
 import { isMockTxSource } from "@n-apt/app/infrastructure/services/deviceCapabilities";
 import { getSettingsDefaults } from "@n-apt/settings/public/settingsDefaults";
 import { getVisualizerDefaultDbLimits } from "@n-apt/consts/visualizerControls";
@@ -566,6 +566,12 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
   const connectionStatus = useAppSelector(
     (state) => state.websocket.connectionStatus,
   );
+  const backendRuntimePhase = useAppSelector(
+    (state) => state.websocket.backendRuntimePhase,
+  );
+  const backendRuntimeMessage = useAppSelector(
+    (state) => state.websocket.backendRuntimeMessage,
+  );
   const hasConnectedOnce = useAppSelector(
     (state) => state.websocket.hasConnectedOnce,
   );
@@ -768,12 +774,11 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
     sourceTransport?.phase === "ready"
       ? null
       : (streamingSource?.stream_epoch ?? null);
-  const dataRef =
-    wsDataRef ??
-    getLiveFrameRefForSource(
-      selectedSourceId || activeSourceId,
-      isSelectedSourceTxMode ? "tx" : "rx",
-    );
+  const modeFrameRef = getLiveFrameRefForSource(
+    selectedSourceId || activeSourceId,
+    selectedStreamMode,
+  );
+  const dataRef = wsDataRef ?? modeFrameRef;
   // supports_tx_monitor is a capability, not the current mode. The Tx
   // monitor pipeline must only be active after an explicit Tx-mode switch.
   const isMockTxMonitorActive =
@@ -810,7 +815,7 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
       // the renderer resets its own transient GPU state at this boundary.
       if (transition.advanceResetEpoch) {
         fftVisualizerMachine?.discardNextPersist?.(
-          getSourceViewStorageKeyForSource(streamingSource),
+          getVisualizerSessionKey(streamingSource, selectedStreamMode),
         );
       }
     }
@@ -825,6 +830,7 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
     activeSourceId,
     streamingSource,
     streamingSourceId,
+    selectedStreamMode,
     selectedSourceId,
   ]);
   const isSelectedMockTxTransmitting =
@@ -914,6 +920,8 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
     isConnected,
     connectionStatus,
     hasConnectedOnce,
+    backendRuntimePhase,
+    backendRuntimeMessage,
     reconnectAttempts,
     maxReconnectAttempts,
     isDevelopment: import.meta.env.DEV,
@@ -953,15 +961,13 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
   const isSwitchingLiveSource = isLiveSourceHandoffPending(liveSourceLifecycle);
   const isSourceHandoffOverlayPending =
     !hasTargetFrozenFrame && isLiveSourceAwaitingFrame(liveSourceLifecycle);
-  // Use selectedSourceId for the reset key so it changes when user selects a new source,
-  // even before it becomes the active streaming source. This ensures GPU state resets
-  // during the loading phase when switching from mock to hardware.
+  // Keep the visualizer mounted during source handoffs; reconnects reset it.
   const visualizerLifecycleKey = getVisualizerLifecycleKey({
     epoch: webGpuStreamResetEpoch,
   });
   const visualizerSessionKey = useMemo(
-    () => getSourceViewStorageKeyForSource(selectedSource ?? streamingSource),
-    [selectedSource, streamingSource],
+    () => getVisualizerSessionKey(selectedSource ?? streamingSource, selectedStreamMode),
+    [selectedSource, streamingSource, selectedStreamMode],
   );
   const fftDeviceProfile =
     selectedSourceDerived.deviceProfile ??
@@ -1172,6 +1178,12 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
         activeSignalAreaBounds,
         signalAreaBounds: snapshotChannelBounds,
         sourceName,
+        metadata: {
+          source_device: sourceName,
+          device_profile: {
+            serial_number: streamingSource?.serial_number?.trim() || null,
+          },
+        },
         sdrSettingsLabel,
         gain: state.gain ?? undefined,
         ppm: state.ppm ?? undefined,
@@ -1378,6 +1390,7 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
     hackrfAmpEnabled: state.hackrfAmpEnabled,
     hackrfBasebandBandwidth: state.hackrfBasebandBandwidth ?? undefined,
     deviceName: selectedSourceDerived.deviceName ?? deviceName ?? undefined,
+    deviceSerialNumber: streamingSource?.serial_number ?? null,
     deviceProfile:
       selectedSourceDerived.deviceProfile ?? deviceProfile ?? undefined,
     fftFrameRate: state.fftFrameRate,
@@ -2134,16 +2147,41 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
       : null,
     fallbackRange: sharedFrequencyRange ?? state.frequencyRange,
   });
-  const fftFrequencyRange = mockTxMonitorFrequencyRange ??
+  // Hardware Tx frames describe the actual monitor viewport. The Rx range
+  // may still be centered on a different channel during a same-device handoff.
+  const hardwareTxFrame =
+    isSelectedSourceTxMode &&
+    !isMockTxMonitorActive &&
+    latestSelectedFrame &&
+    latestSelectedFrame.source_id === (selectedSourceId || activeSourceId) &&
+    (latestSelectedFrame.frame_status === "standby" ||
+      latestSelectedFrame.frame_status === "transmitting")
+      ? latestSelectedFrame
+      : null;
+  const hardwareTxSampleRate = hardwareTxFrame?.sample_rate;
+  const hardwareTxCenter = hardwareTxFrame?.center_frequency_hz;
+  const hardwareTxRange =
+    typeof hardwareTxSampleRate === "number" &&
+    Number.isFinite(hardwareTxSampleRate) &&
+    hardwareTxSampleRate > 0 &&
+    typeof hardwareTxCenter === "number" &&
+    Number.isFinite(hardwareTxCenter)
+      ? {
+          min: hardwareTxCenter - hardwareTxSampleRate / 2,
+          max: hardwareTxCenter + hardwareTxSampleRate / 2,
+        }
+      : null;
+  const fftFrequencyRange = mockTxMonitorFrequencyRange ?? hardwareTxRange ??
     pausedRxFrameFrequencyRange ??
     sharedFrequencyRange ??
     state.frequencyRange ?? { min: 0, max: 1 };
   const fftCenterFrequencyHz =
-    mockTxMonitorFrequencyRange || pausedRxFrameFrequencyRange
+    mockTxMonitorFrequencyRange || hardwareTxRange || pausedRxFrameFrequencyRange
       ? (fftFrequencyRange.min + fftFrequencyRange.max) / 2
       : centerFrequencyHz;
   const fftHardwareSampleRateHz =
     mockTxMonitorSampleRateHz ??
+    hardwareTxSampleRate ??
     resolveCanonicalDisplaySampleRateHz({
       activeSampleRateHz: state.sampleRateHz,
       frameSampleRateHz: acceptedFrameSampleRateHz,
@@ -3003,6 +3041,8 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
       sources,
       sourceStatuses,
       connectionStatus,
+      backendRuntimePhase,
+      backendRuntimeMessage,
       expectedStreamEpoch,
       expectedVisualizerSourceId,
       hasPlayedAtLeastOnce,
@@ -3183,7 +3223,7 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
                 isIqRecordingActive={captureStatus?.status === "started"}
                 limitMarkers={limitMarkers}
                 isPaused={
-                  isSelectedMockTxTransmitting ? false : manualVisualizerPaused
+                  isSelectedSourceTransmitting ? false : manualVisualizerPaused
                 }
                 fftSize={state.fftSize}
                 fftWindow={state.fftWindow}
@@ -3206,7 +3246,7 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
                 placeholderErrorReason={livePlaceholderErrorReason}
                 presentationPolicy={presentedLiveSourceLifecycle.presentation}
                 loadingPlaceholderDelayMs={
-                  isSourceHandoffOverlayPending ? 1_000 : 160
+                  isSourceHandoffOverlayPending ? 2_000 : 160
                 }
                 onRenderableFrameChange={handleRenderableLiveFrameChange}
                 isStandby={isStandbyPresentationActive}

@@ -343,7 +343,7 @@ describe("useSpectrumInteraction Hook", () => {
     );
 
     // Enter the covered mirrored viewport: display [-4, 6].
-    triggerWheel({ clientX: 500, clientY: 590, deltaY: -400 });
+    triggerWheel({ clientX: 500, clientY: 590, deltaY: 400 });
     expect(mockOnVizPanChange).toHaveBeenLastCalledWith(-4);
 
     mockOnFrequencyRangeChange.mockClear();
@@ -351,7 +351,7 @@ describe("useSpectrumInteraction Hook", () => {
 
     // Reverse the same amount. This should consume the visual pan and return
     // to [0, 10], rather than shifting the hardware window to [4, 14].
-    triggerWheel({ clientX: 500, clientY: 590, deltaY: 400 });
+    triggerWheel({ clientX: 500, clientY: 590, deltaY: -400 });
 
     expect(mockOnFrequencyRangeChange).not.toHaveBeenCalled();
     expect(mockOnVizPanChange).toHaveBeenLastCalledWith(0);
@@ -376,7 +376,7 @@ describe("useSpectrumInteraction Hook", () => {
     rerender({ mirrorEnabled: true });
     // Keep the mirrored display inside the resident acquisition window:
     // display [-4, 6] is covered by the reflection of [0, 10].
-    triggerWheel({ clientX: 500, clientY: 590, deltaY: -400 });
+    triggerWheel({ clientX: 500, clientY: 590, deltaY: 400 });
 
     expect(mockOnFrequencyRangeChange).not.toHaveBeenCalled();
     expect(mockOnVizPanChange).toHaveBeenCalled();
@@ -485,13 +485,13 @@ describe("useSpectrumInteraction Hook", () => {
     triggerWheel({
       clientX: 500,
       clientY: 590,
-      deltaY: -1000,
+      deltaY: 1000,
       ctrlKey: false,
     } as any);
     triggerWheel({
       clientX: 500,
       clientY: 590,
-      deltaY: -1000,
+      deltaY: 1000,
       ctrlKey: false,
     } as any);
 
@@ -518,7 +518,7 @@ describe("useSpectrumInteraction Hook", () => {
     triggerWheel({
       clientX: 500,
       clientY: 590,
-      deltaY: -5000,
+      deltaY: 5000,
       ctrlKey: false,
     } as any);
 
@@ -570,7 +570,7 @@ describe("useSpectrumInteraction Hook", () => {
     triggerWheel({
       clientX: 500,
       clientY: 590,
-      deltaY: 200,
+      deltaY: -200,
       ctrlKey: false,
     } as any);
     flushHardwareRetune();
@@ -1380,7 +1380,7 @@ describe("useSpectrumInteraction Hook", () => {
     triggerWheel({
       clientX: 500,
       clientY: 590,
-      deltaY: 200,
+      deltaY: -200,
       ctrlKey: false,
     } as any);
     flushHardwareRetune();
@@ -1405,7 +1405,7 @@ describe("useSpectrumInteraction Hook", () => {
     triggerWheel({
       clientX: 500,
       clientY: 300,
-      deltaY: 200,
+      deltaY: -200,
       ctrlKey: false,
     } as any);
     flushHardwareRetune();
@@ -1413,6 +1413,31 @@ describe("useSpectrumInteraction Hook", () => {
     expect(mockOnFrequencyRangeChange).toHaveBeenCalledWith({
       min: 102,
       max: 112,
+    });
+  });
+
+  it("pans upward from DC when the SDR tuning capability extends to GHz", () => {
+    renderHook(() =>
+      useSpectrumInteraction({
+        ...defaultOptions,
+        frequencyRangeRef: { current: { min: 0, max: 3_200_000 } },
+        signalAreaBounds: { TEST: { min: 0, max: 3_200_000 } },
+        hardwareSpectrumBounds: { min: 0, max: 30_000_000_000 },
+        vizZoomRef: { current: 1 },
+      }),
+    );
+
+    triggerWheel({
+      clientX: 500,
+      clientY: 300,
+      deltaY: -200,
+      ctrlKey: false,
+    } as any);
+    flushHardwareRetune();
+
+    expect(mockOnFrequencyRangeChange).toHaveBeenCalledWith({
+      min: 640_000,
+      max: 3_840_000,
     });
   });
 
@@ -1430,7 +1455,7 @@ describe("useSpectrumInteraction Hook", () => {
 
     // A wheel outside the VFO rows pans the viewport. The channel [40, 60]
     // must not cap the pan: the acquisition window [0, 100] is the bound.
-    triggerWheel({ clientX: 500, clientY: 10, deltaY: 200 });
+    triggerWheel({ clientX: 500, clientY: 10, deltaY: -200 });
 
     expect(mockOnVizPanChange).toHaveBeenLastCalledWith(10);
   });
@@ -1470,8 +1495,8 @@ describe("useSpectrumInteraction Hook", () => {
       }),
     );
 
-    triggerWheel({ clientX: 500, clientY: 590, deltaY: 100 });
-    triggerWheel({ clientX: 500, clientY: 590, deltaY: 100 });
+    triggerWheel({ clientX: 500, clientY: 590, deltaY: -100 });
+    triggerWheel({ clientX: 500, clientY: 590, deltaY: -100 });
 
     expect(localRangeRef.current).toEqual({ min: 102, max: 112 });
     expect(mockOnDragRepaint).toHaveBeenCalled();
@@ -1492,7 +1517,7 @@ describe("useSpectrumInteraction Hook", () => {
       }),
     );
 
-    triggerWheel({ clientX: 500, clientY: 590, deltaY: 100 });
+    triggerWheel({ clientX: 500, clientY: 590, deltaY: -100 });
 
     expect(mockOnFrequencyRangeChange).not.toHaveBeenCalled();
     expect(mockOnVizPanChange).toHaveBeenLastCalledWith(0.5);
@@ -1510,7 +1535,7 @@ describe("useSpectrumInteraction Hook", () => {
       }),
     );
 
-    triggerWheel({ clientX: 500, clientY: 590, deltaY: 100 });
+    triggerWheel({ clientX: 500, clientY: 590, deltaY: -100 });
 
     expect(mockOnFrequencyRangeChange).not.toHaveBeenCalled();
     expect(mockOnVizPanChange).toHaveBeenLastCalledWith(0.5);
@@ -1530,7 +1555,7 @@ describe("useSpectrumInteraction Hook", () => {
       }),
     );
 
-    triggerWheel({ clientX: 500, clientY: 590, deltaY: 100 });
+    triggerWheel({ clientX: 500, clientY: 590, deltaY: -100 });
 
     expect(mockOnFrequencyRangeChange).not.toHaveBeenCalled();
     expect(mockOnVizPanReanchor).not.toHaveBeenCalled();
@@ -1554,7 +1579,7 @@ describe("useSpectrumInteraction Hook", () => {
       }),
     );
 
-    triggerWheel({ clientX: 500, clientY: 590, deltaY: -100 });
+    triggerWheel({ clientX: 500, clientY: 590, deltaY: 100 });
 
     expect(mockOnVizPanChange).not.toHaveBeenCalled();
     expect(mockOnVizPanReanchor).toHaveBeenLastCalledWith(0);
@@ -1575,7 +1600,7 @@ describe("useSpectrumInteraction Hook", () => {
       }),
     );
 
-    triggerWheel({ clientX: 500, clientY: 590, deltaY: 100 });
+    triggerWheel({ clientX: 500, clientY: 590, deltaY: -100 });
 
     expect(mockOnVizPanChange).not.toHaveBeenCalled();
     expect(mockOnFrequencyRangeChange).toHaveBeenLastCalledWith({
@@ -1601,7 +1626,7 @@ describe("useSpectrumInteraction Hook", () => {
       }),
     );
 
-    triggerWheel({ clientX: 500, clientY: 590, deltaY: 100 });
+    triggerWheel({ clientX: 500, clientY: 590, deltaY: -100 });
 
     expect(mockOnFrequencyRangeChange).not.toHaveBeenCalled();
     expect(mockOnVizPanChange).toHaveBeenLastCalledWith(-3.5);
@@ -1620,7 +1645,7 @@ describe("useSpectrumInteraction Hook", () => {
       }),
     );
 
-    triggerWheel({ clientX: 500, clientY: 590, deltaY: 100 });
+    triggerWheel({ clientX: 500, clientY: 590, deltaY: -100 });
 
     expect(mockOnFrequencyRangeChange).not.toHaveBeenCalled();
     expect(mockOnVizPanChange).toHaveBeenLastCalledWith(0.5);
@@ -1663,7 +1688,7 @@ describe("useSpectrumInteraction Hook", () => {
       }),
     );
 
-    triggerWheel({ clientX: 500, clientY: 590, deltaY: 100 });
+    triggerWheel({ clientX: 500, clientY: 590, deltaY: -100 });
 
     expect(mockOnVizPanReanchor).not.toHaveBeenCalled();
     expect(defaultOptions.vizPanOffsetRef.current).toBe(2.5);
@@ -1685,7 +1710,7 @@ describe("useSpectrumInteraction Hook", () => {
       { initialProps: { paused: true } },
     );
 
-    triggerWheel({ clientX: 500, clientY: 590, deltaY: 100 });
+    triggerWheel({ clientX: 500, clientY: 590, deltaY: -100 });
     const tunedRange = { ...frequencyRangeRef.current };
     const publishCount = mockOnFrequencyRangeChange.mock.calls.length;
 
@@ -1713,7 +1738,7 @@ describe("useSpectrumInteraction Hook", () => {
       }),
     );
 
-    triggerWheel({ clientX: 500, clientY: 590, deltaY: 100 });
+    triggerWheel({ clientX: 500, clientY: 590, deltaY: -100 });
 
     expect(mockOnFrequencyRangeChange).not.toHaveBeenCalled();
     expect(mockOnVizPanChange).toHaveBeenLastCalledWith(-2.5);
@@ -1740,7 +1765,7 @@ describe("useSpectrumInteraction Hook", () => {
 
     // The next tick puts the display at [-4.28M, -1.08M], requiring source
     // coverage [1.08M, 4.28M], beyond the current [0, 3.2M] acquisition.
-    triggerWheel({ clientX: 500, clientY: 590, deltaY: -400 });
+    triggerWheel({ clientX: 500, clientY: 590, deltaY: 400 });
 
     // The paused VFO must request the new universal range and re-anchor the
     // display to it, so the replacement frame can fill the entire canvas.
@@ -1772,7 +1797,7 @@ describe("useSpectrumInteraction Hook", () => {
       }),
     );
 
-    triggerWheel({ clientX: 500, clientY: 590, deltaY: -100 });
+    triggerWheel({ clientX: 500, clientY: 590, deltaY: 100 });
 
     expect(mockOnVizPanChange).not.toHaveBeenCalled();
     expect(mockOnFrequencyRangeChange).toHaveBeenLastCalledWith({
@@ -1945,7 +1970,7 @@ describe("useSpectrumInteraction Hook", () => {
     triggerWheel({
       clientX: 500,
       clientY: 490,
-      deltaY: 100,
+      deltaY: -100,
       ctrlKey: false,
     } as any);
     flushHardwareRetune();
@@ -1972,7 +1997,7 @@ describe("useSpectrumInteraction Hook", () => {
     triggerWheel({
       clientX: 500,
       clientY: 590,
-      deltaY: 200,
+      deltaY: -200,
       ctrlKey: false,
     } as any);
     flushHardwareRetune();
@@ -1994,7 +2019,7 @@ describe("useSpectrumInteraction Hook", () => {
     triggerWheel({
       clientX: 500,
       clientY: 590,
-      deltaY: 200,
+      deltaY: -200,
       ctrlKey: false,
     } as any);
     flushHardwareRetune();
@@ -2030,7 +2055,7 @@ describe("useSpectrumInteraction Hook", () => {
     triggerWheel({
       clientX: 500,
       clientY: 590,
-      deltaY: 200,
+      deltaY: -200,
       ctrlKey: false,
     } as any);
     const firstMin = localRangeRef.current.min;
@@ -2038,7 +2063,7 @@ describe("useSpectrumInteraction Hook", () => {
     triggerWheel({
       clientX: 500,
       clientY: 590,
-      deltaY: 200,
+      deltaY: -200,
       ctrlKey: false,
     } as any);
 
@@ -2063,7 +2088,7 @@ describe("useSpectrumInteraction Hook", () => {
     triggerWheel({
       clientX: 500,
       clientY: 590,
-      deltaY: 1000,
+      deltaY: -1000,
       ctrlKey: false,
     } as any);
     flushHardwareRetune();
@@ -2099,7 +2124,7 @@ describe("useSpectrumInteraction Hook", () => {
     triggerWheel({
       clientX: 10,
       clientY: 590,
-      deltaY: -200,
+      deltaY: 200,
       ctrlKey: false,
     } as any);
     flushHardwareRetune();

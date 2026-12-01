@@ -39,12 +39,23 @@ jest.mock("@n-apt/shaders", () => ({
   COPY_DST: 2,
   COPY_SRC: 4,
   UNIFORM: 8,
+  MAP_READ: 16,
 };
+(global as any).GPUMapMode = { READ: 1 };
 
 describe("useDrawWebGPUFFTSignal", () => {
-  const createMockBuffer = () => ({
-    destroy: jest.fn(),
-  });
+  const createMockBuffer = (descriptor?: GPUBufferDescriptor) => {
+    const mapped = new ArrayBuffer(Math.max(20_000, Number(descriptor?.size ?? 0)));
+    if ((Number(descriptor?.usage ?? 0) & GPUBufferUsage.MAP_READ) !== 0) {
+      new DataView(mapped).setUint32(160 + 8 + 64 + 1024 * 16, 1, true);
+    }
+    return {
+      destroy: jest.fn(),
+      mapAsync: jest.fn(() => Promise.resolve()),
+      getMappedRange: jest.fn(() => mapped),
+      unmap: jest.fn(),
+    };
+  };
 
   const computePass = {
     setPipeline: jest.fn(),
@@ -64,7 +75,7 @@ describe("useDrawWebGPUFFTSignal", () => {
     createPipelineLayout: jest.fn(() => ({})),
     createBindGroupLayout: jest.fn(() => ({})),
     createBindGroup: jest.fn(() => ({})),
-    createBuffer: jest.fn(() => createMockBuffer()),
+    createBuffer: jest.fn((descriptor?: GPUBufferDescriptor) => createMockBuffer(descriptor)),
     createCommandEncoder: jest.fn(() => ({
       clearBuffer: jest.fn(),
       beginComputePass: jest.fn(() => computePass),
@@ -75,6 +86,7 @@ describe("useDrawWebGPUFFTSignal", () => {
         end: jest.fn(),
       })),
       finish: jest.fn(() => ({})),
+      copyBufferToBuffer: jest.fn(),
     })),
     queue: {
       writeBuffer: jest.fn(),
@@ -84,6 +96,11 @@ describe("useDrawWebGPUFFTSignal", () => {
     popErrorScope: jest.fn(() => Promise.resolve(null)),
     pushErrorScope: jest.fn(),
   };
+
+  Object.assign(mockDevice, {
+    createRenderPipelineAsync: jest.fn(async (descriptor: unknown) => mockDevice.createRenderPipeline()),
+    createComputePipelineAsync: jest.fn(async (descriptor: unknown) => mockDevice.createComputePipeline()),
+  });
 
   const mockCanvas = {
     parentElement: { offsetWidth: 1380 },
@@ -100,6 +117,54 @@ describe("useDrawWebGPUFFTSignal", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  it("compiles pipelines asynchronously and shares concurrent initialization", async () => {
+    const device = { ...mockDevice,
+      createRenderPipelineAsync: jest.fn(async () => ({ getBindGroupLayout: () => ({}) })),
+      createComputePipelineAsync: jest.fn(async () => ({ getBindGroupLayout: () => ({}) })),
+    };
+    const { result } = renderHook(() => useDrawWebGPUFFTSignal());
+    const options = { canvas: mockCanvas, device: device as any, format: "rgba8unorm" as GPUTextureFormat,
+      waveform: new Float32Array(2048), frequencyRange: { min: 0, max: 1 } };
+    await Promise.all([result.current.drawWebGPUFFTSignal(options), result.current.drawWebGPUFFTSignal(options)]);
+    expect(device.createRenderPipelineAsync).toHaveBeenCalled();
+    expect(device.createComputePipelineAsync).toHaveBeenCalled();
+    expect(mockDevice.createRenderPipeline).not.toHaveBeenCalled();
+    expect(mockDevice.createComputePipeline).not.toHaveBeenCalled();
+    result.current.cleanup();
+  });
+
+  it("releases initialization buffers when asynchronous compilation fails", async () => {
+    const device = { ...mockDevice,
+      createRenderPipelineAsync: jest.fn(async () => ({ getBindGroupLayout: () => ({}) })),
+      createComputePipelineAsync: jest.fn(async () => { throw new Error("compilation failed"); }),
+    };
+    const { result } = renderHook(() => useDrawWebGPUFFTSignal());
+    expect(await result.current.drawWebGPUFFTSignal({ canvas: mockCanvas, device: device as any, format: "rgba8unorm",
+      waveform: new Float32Array(2048), frequencyRange: { min: 0, max: 1 } })).toBe(false);
+    expect(mockDevice.createBuffer.mock.results.length).toBeGreaterThan(0);
+    expect(mockDevice.createBuffer.mock.results.every(result => result.value.destroy.mock.calls.length === 1)).toBe(true);
+    result.current.cleanup();
+  });
+
+  it("releases resized buffers after submitted GPU work completes", async () => {
+    let finish!: () => void;
+    const completion = new Promise<void>(resolve => { finish = resolve; });
+    const device = { ...mockDevice, queue: { ...mockDevice.queue, onSubmittedWorkDone: jest.fn(() => completion) } };
+    const canvas = { ...mockCanvas, parentElement: { offsetWidth: 800 } };
+    const { result } = renderHook(() => useDrawWebGPUFFTSignal());
+    const draw = () => result.current.drawWebGPUFFTSignal({ canvas, device: device as any, format: "rgba8unorm",
+      waveform: new Float32Array(2048), frequencyRange: { min: 0, max: 1 } });
+    await draw();
+    const previous = mockDevice.createBuffer.mock.results.map(result => result.value);
+    canvas.parentElement.offsetWidth = 1000;
+    await draw();
+    expect(previous.some(buffer => buffer.destroy.mock.calls.length)).toBe(false);
+    finish();
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(previous.some(buffer => buffer.destroy.mock.calls.length)).toBe(true);
+    result.current.cleanup();
   });
 
   it("invalidates cached CSS reads on root attributes and head mutations", async () => {
@@ -194,6 +259,43 @@ describe("useDrawWebGPUFFTSignal", () => {
     expect(mockDevice.queue.submit).toHaveBeenCalledTimes(1);
   });
 
+  it("packs count and classifier results into one mapped readback buffer", async () => {
+    jest.spyOn(performance, "now").mockReturnValue(1000);
+    const onSpikeCount = jest.fn();
+    const onSpikeAnalysis = jest.fn();
+    const { result } = renderHook(() => useDrawWebGPUFFTSignal());
+
+    await result.current.drawWebGPUFFTSignal({
+      canvas: mockCanvas,
+      device: mockDevice as any,
+      format: "rgba8unorm" as GPUTextureFormat,
+      waveform: new Float32Array(2048).fill(-50),
+      frequencyRange: { min: 0, max: 1 },
+      showSpikeOverlay: true,
+      onSpikeCount,
+      onSpikeAnalysis,
+    });
+    await Promise.resolve();
+
+    const readbackBuffers = mockDevice.createBuffer.mock.results
+      .map((entry) => entry.value)
+      .filter((buffer) => buffer.mapAsync.mock.calls.length > 0);
+    expect(readbackBuffers).toHaveLength(1);
+    expect(readbackBuffers[0].mapAsync).toHaveBeenCalledTimes(1);
+    const encoder = mockDevice.createCommandEncoder.mock.results[0].value;
+    const copies = encoder.copyBufferToBuffer.mock.calls;
+    expect(copies).toHaveLength(5);
+    expect(new Set(copies.map((call: unknown[]) => call[2])).size).toBe(1);
+    expect(onSpikeCount).toHaveBeenCalledWith(1);
+    expect(onSpikeAnalysis).toHaveBeenCalledWith(expect.objectContaining({
+      spikes: [],
+      isNapt: false,
+      confidence: 0,
+    }));
+    result.current.cleanup();
+    jest.restoreAllMocks();
+  });
+
   it("defers destroying resized buffers until submitted work completes", async () => {
     const { result } = renderHook(() => useDrawWebGPUFFTSignal());
     const waveformA = new Float32Array(1024).fill(-50);
@@ -225,7 +327,7 @@ describe("useDrawWebGPUFFTSignal", () => {
     ).toBe(true);
 
     expect(firstOutputBuffer.destroy).not.toHaveBeenCalled();
-    expect(mockDevice.queue.onSubmittedWorkDone).not.toHaveBeenCalled();
+    expect(mockDevice.queue.onSubmittedWorkDone).toHaveBeenCalled();
     result.current.cleanup();
     expect(firstOutputBuffer.destroy).toHaveBeenCalledTimes(1);
   });

@@ -1,4 +1,5 @@
 import type { LiveFrameData } from "@n-apt/consts/schemas/websocket";
+import { browserPipelineMetrics } from "@n-apt/app/infrastructure/performance/pipelineMetrics";
 import {
   prepareSpectrumIqWindow,
   withSpectrumPpmCorrection,
@@ -40,6 +41,8 @@ type Job = {
   scope: string;
   signature: string;
   config: SpectrumWorkerConfig;
+  queuedAt: number | null;
+  startedAt: number | null;
 };
 
 const scopeFor = (
@@ -84,7 +87,12 @@ export class SpectrumWorkerClient {
       const job = this.inFlight;
       if (this.disposed) return;
       if (!job || data.id !== job.id) {
+        browserPipelineMetrics.workerResultRejectedAsStale();
         return;
+      }
+      browserPipelineMetrics.finishTiming("workerRoundTrip", job.startedAt);
+      if (typeof data.computeDurationMs === "number") {
+        browserPipelineMetrics.recordTiming("workerCompute", data.computeDurationMs);
       }
       if (data.error || !data.spectrum) { this.fail(); return; }
       const backend = data.backend ?? "wasm";
@@ -97,11 +105,11 @@ export class SpectrumWorkerClient {
       // Publish every frame that can still be displayed in the active scope.
       // A newer same-scope frame may be pending, but waiting for it freezes the
       // spectrum on slower workers. Different-scope results are already stale.
-      if (
+      const shouldPublish =
         (!pending || pending.scope === completed.scope) &&
         !(isPreview && this.hasUnreadComplete &&
-          this.completed?.scope === completed.scope)
-      ) {
+          this.completed?.scope === completed.scope);
+      if (shouldPublish) {
         // A following preview can arrive before RAF consumes the full FFT.
         // Preserve that completion so waterfall/history ingestion cannot starve.
         this.completed = completed;
@@ -112,6 +120,8 @@ export class SpectrumWorkerClient {
           isPreview,
           backend,
         });
+      } else {
+        browserPipelineMetrics.workerResultRejectedAsStale();
       }
       if (!isPreview) {
         this.pending = null;
@@ -131,6 +141,8 @@ export class SpectrumWorkerClient {
   }
 
   private start(job: Job) {
+    job.startedAt = browserPipelineMetrics.startTiming();
+    browserPipelineMetrics.finishTiming("workerQueueWait", job.queuedAt);
     this.inFlight = job;
     const prepared = prepareSpectrumIqWindow(job.frame, job.config.fftSize);
     const options = withSpectrumPpmCorrection(job.config, prepared.correction);
@@ -170,8 +182,11 @@ export class SpectrumWorkerClient {
       config,
       scope,
       signature,
+      queuedAt: browserPipelineMetrics.startTiming(),
+      startedAt: null,
     };
     if (this.inFlight) {
+      if (this.pending) browserPipelineMetrics.frameReplaced();
       this.pending = job;
     } else {
       this.start(job);

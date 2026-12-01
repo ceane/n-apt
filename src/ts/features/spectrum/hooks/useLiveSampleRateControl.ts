@@ -49,6 +49,8 @@ type UseLiveSampleRateControlArgs = {
   activeSignalAreaBounds: FrequencyRange | null;
   frequencyRange: FrequencyRange | null;
   sampleRateHz: number | null;
+  /** Backend-accepted acquisition rate, distinct from persisted/requested UI state. */
+  deviceSampleRateHz?: number | null;
   fftSize?: number;
   maxFrameRateLimit?: number;
   startingAnchorPosition?: SampleRateAnchorPosition;
@@ -235,6 +237,7 @@ export const useLiveSampleRateControl = ({
   activeSignalAreaBounds,
   frequencyRange,
   sampleRateHz,
+  deviceSampleRateHz,
   fftSize,
   maxFrameRateLimit,
   startingAnchorPosition = "start",
@@ -254,6 +257,11 @@ export const useLiveSampleRateControl = ({
   );
   const lastAppliedWholeChannelRateRef = useRef<number | null>(null);
   const lastAppliedFrequencyRangeKeyRef = useRef<string | null>(null);
+  const wholeChannelStartupRestoreAttemptedRef = useRef(false);
+  const pendingAcquisitionRateRef = useRef<number | null>(null);
+  const wholeChannelBoundsKeyRef = useRef<string | null>(null);
+  const pendingWholeChannelBoundsKeyRef = useRef<string | null>(null);
+  const wholeChannelDeviceSyncRateRef = useRef<number | null>(null);
   const [pendingSampleRateHz, setPendingSampleRateHz] = useState<number | null>(
     null,
   );
@@ -263,11 +271,14 @@ export const useLiveSampleRateControl = ({
     if (
       pendingSampleRateHz !== null &&
       typeof sampleRateHz === "number" &&
-      Math.round(sampleRateHz) === Math.round(pendingSampleRateHz)
+      Math.round(sampleRateHz) === Math.round(pendingSampleRateHz) &&
+      (!frequencyRange ||
+        rangeSpanHz(frequencyRange) === Math.round(pendingSampleRateHz))
     ) {
+      pendingAcquisitionRateRef.current = null;
       setPendingSampleRateHz(null);
     }
-  }, [pendingSampleRateHz, sampleRateHz]);
+  }, [pendingSampleRateHz, sampleRateHz, frequencyRange]);
 
   const canUseWholeChannel =
     sourceMode === "live" &&
@@ -280,24 +291,31 @@ export const useLiveSampleRateControl = ({
     ? getWholeChannelSampleRate(activeChannelSampleRate)
     : null;
 
-  // Whole Channel is derived from the live rate, not from the last gesture.
-  // A sticky `whole` mode kept claiming Whole Channel after the active channel
-  // changed underneath it, so the selector showed one channel's width while the
-  // source was still acquiring another's (the "Whole Channel, but stuck at
-  // 3.2MHz" report). `manual` stays sticky because it is an explicit
-  // acquisition choice that panning must not reinterpret as a channel request.
+  // An explicit Whole Channel selection follows channel changes: Channels
+  // uses this value to request the newly selected channel's full bounds and
+  // rate. When no mode has been selected in this session, infer the mode from
+  // the live rate. Manual remains sticky because panning must not reinterpret
+  // an explicit acquisition choice as a channel request.
   const isWholeChannelMode =
     canUseWholeChannel &&
-    sampleRateMode !== "manual" &&
-    resolveWholeChannelMode({
-      supportsWholeChannel: true,
-      sampleRateHz: requestedSampleRateHz,
-      activeChannelBounds: {
-        min: 0,
-        max: wholeChannelSampleRate ?? 0,
-      },
-    });
-
+    (sampleRateMode === "whole" ||
+      (sampleRateMode !== "manual" &&
+        resolveWholeChannelMode({
+          supportsWholeChannel: true,
+          // A persisted local request is only intent. Until the device accepts
+          // it, an older channel-width request must not make the selector claim
+          // Whole Channel while the source is still acquiring at its old rate.
+          sampleRateHz:
+            typeof deviceSampleRateHz === "number" &&
+            Number.isFinite(deviceSampleRateHz) &&
+            deviceSampleRateHz > 0
+              ? deviceSampleRateHz
+              : requestedSampleRateHz,
+          activeChannelBounds: {
+            min: 0,
+            max: wholeChannelSampleRate ?? 0,
+          },
+        })));
   const applyFrequencyRangeIfChanged = useCallback(
     (range: FrequencyRange) => {
       const normalizedRange = normalizeFrequencyRangeToHz(range);
@@ -341,17 +359,26 @@ export const useLiveSampleRateControl = ({
           Math.round(nextWholeChannelRate) === Math.round(nextSampleRate)
             ? nextWholeChannelRate
             : nextSampleRate;
+      pendingAcquisitionRateRef.current = resolvedSampleRate;
       setPendingSampleRateHz(resolvedSampleRate);
 
-      if (requestedMode) {
-        setSampleRateMode(requestedMode);
-      } else if (
+      const nextMode = requestedMode ?? (
         wholeChannelSampleRate &&
         Math.round(wholeChannelSampleRate) !== Math.round(resolvedSampleRate)
-      ) {
-        setSampleRateMode("manual");
+          ? "manual"
+          : "whole"
+      );
+      setSampleRateMode(nextMode);
+      wholeChannelStartupRestoreAttemptedRef.current = true;
+      if (nextMode === "whole") {
+        const bounds = frequencyRangeOverride ?? activeSignalAreaBounds;
+        const key = bounds ? `${bounds.min}:${bounds.max}` : null;
+        wholeChannelBoundsKeyRef.current = key;
+        pendingWholeChannelBoundsKeyRef.current = frequencyRangeOverride
+          ? key
+          : null;
       } else {
-        setSampleRateMode("whole");
+        pendingWholeChannelBoundsKeyRef.current = null;
       }
 
       let nextRange: FrequencyRange | null = null;
@@ -402,9 +429,9 @@ export const useLiveSampleRateControl = ({
       }
     },
     [
+      activeChannelSampleRate,
       activeSignalAreaBounds,
       frequencyRange,
-      requestedSampleRateHz,
       startingAnchorPosition,
       setSampleRate,
       setSampleRateWithFrequencyRange,
@@ -426,26 +453,87 @@ export const useLiveSampleRateControl = ({
       Number.isFinite(requestedSampleRateHz)
         ? Math.round(requestedSampleRateHz)
         : null;
+    // The device-accepted rate is the only proof that a request reached the
+    // hardware. Redux can hold the whole-channel intent (e.g. rehydrated from
+    // storage) while the source still acquires at its generic floor after a
+    // hot-plug or source switch.
+    const deviceRate =
+      typeof deviceSampleRateHz === "number" &&
+      Number.isFinite(deviceSampleRateHz) &&
+      deviceSampleRateHz > 0
+        ? Math.round(deviceSampleRateHz)
+        : null;
+    const acceptedRate = deviceRate ?? currentRate;
+    if (deviceRate !== null && deviceRate === nextRate) {
+      wholeChannelDeviceSyncRateRef.current = null;
+    }
+
+    const boundsKey = activeSignalAreaBounds
+      ? `${activeSignalAreaBounds.min}:${activeSignalAreaBounds.max}`
+      : null;
+    if (sampleRateMode === "whole" && activeSignalAreaBounds) {
+      // A click supplies the target before source/channel metadata catches up.
+      // Do not reinterpret that previous metadata as a second channel switch.
+      const pendingBoundsKey = pendingWholeChannelBoundsKeyRef.current;
+      if (pendingBoundsKey !== null && pendingBoundsKey !== boundsKey) return;
+      pendingWholeChannelBoundsKeyRef.current = null;
+      const deviceBehindWholeChannel =
+        deviceRate !== null &&
+        deviceRate !== nextRate &&
+        wholeChannelDeviceSyncRateRef.current !== nextRate;
+      if (
+        wholeChannelBoundsKeyRef.current !== boundsKey ||
+        currentRate !== nextRate ||
+        deviceBehindWholeChannel
+      ) {
+        wholeChannelBoundsKeyRef.current = boundsKey;
+        wholeChannelDeviceSyncRateRef.current = nextRate;
+        pendingAcquisitionRateRef.current = nextRate;
+        setPendingSampleRateHz(nextRate);
+        if (setSampleRateWithFrequencyRange) {
+          setSampleRateWithFrequencyRange(nextRate, activeSignalAreaBounds);
+        } else {
+          setSampleRate(nextRate);
+        }
+        onSampleRateApplied?.(nextRate);
+        applyFrequencyRangeIfChanged(activeSignalAreaBounds);
+        return;
+      }
+    }
 
     // A valid receive rate is explicit acquisition state. Merely panning into
     // another channel must not reinterpret it as a request for that channel's
     // Whole Channel width. Explicit selector/channel actions call
     // handleSampleRateChange themselves.
-    if (currentRate !== null && currentRate > 0) {
+    if (acceptedRate !== null && acceptedRate > 0) {
       if (
         preferWholeChannelOnLiveStart &&
         sampleRateMode === null &&
-        currentRate === 3_200_000 &&
-        currentRate !== nextRate
+        !wholeChannelStartupRestoreAttemptedRef.current &&
+        acceptedRate === 3_200_000 &&
+        acceptedRate !== nextRate
       ) {
-        handleSampleRateChange(
-          nextRate,
-          "whole",
-          activeSignalAreaBounds ?? undefined,
-        );
+        // The device still reports its generic floor even though the local
+        // state carries the Whole Channel intent (persisted across reloads and
+        // source switches). Apply the intent once; the selector already treats
+        // the accepted device rate, not this request, as authoritative.
+        wholeChannelStartupRestoreAttemptedRef.current = true;
+        wholeChannelBoundsKeyRef.current = boundsKey;
+        wholeChannelDeviceSyncRateRef.current = nextRate;
+        pendingAcquisitionRateRef.current = nextRate;
+        setPendingSampleRateHz(nextRate);
+        setSampleRateMode("whole");
+        const wholeRange = activeSignalAreaBounds;
+        if (wholeRange && setSampleRateWithFrequencyRange) {
+          setSampleRateWithFrequencyRange(nextRate, wholeRange);
+        } else {
+          setSampleRate(nextRate);
+        }
+        onSampleRateApplied?.(nextRate);
+        if (wholeRange) applyFrequencyRangeIfChanged(wholeRange);
         return;
       }
-      if (currentRate !== nextRate) return;
+      if (acceptedRate !== nextRate) return;
       if (lastAppliedWholeChannelRateRef.current !== nextRate) {
         onSampleRateApplied?.(nextRate);
       }
@@ -478,8 +566,8 @@ export const useLiveSampleRateControl = ({
     activeChannelSampleRate,
     activeSignalAreaBounds,
     applyFrequencyRangeIfChanged,
+    deviceSampleRateHz,
     frequencyRange,
-    handleSampleRateChange,
     preferWholeChannelOnLiveStart,
     requestedSampleRateHz,
     setSampleRate,
@@ -489,10 +577,12 @@ export const useLiveSampleRateControl = ({
     startingAnchorPosition,
     wholeChannelSampleRate,
     canUseWholeChannel,
+    setSampleRateWithFrequencyRange,
   ]);
 
   useEffect(() => {
     if (
+      pendingAcquisitionRateRef.current !== null ||
       !frequencyRange ||
       !activeSignalAreaBounds ||
       typeof requestedSampleRateHz !== "number" ||
@@ -505,10 +595,10 @@ export const useLiveSampleRateControl = ({
     const currentSpan = rangeSpanHz(frequencyRange);
 
     if (canUseWholeChannel) {
-      const targetRate =
-        isWholeChannelMode && typeof wholeChannelSampleRate === "number"
-          ? wholeChannelSampleRate
-          : requestedSampleRateHz;
+      // The selected mode controls the next channel-click command, while the
+      // requested rate owns the current acquisition. Channel metadata can lag
+      // that command; using its span here overwrites the just-clicked window.
+      const targetRate = requestedSampleRateHz;
       // Span-only reconciliation, anchored on the current centre. The channel
       // bounds deliberately do NOT participate: passing them made the builder
       // clamp the window back inside the active channel (and re-publish whenever
@@ -540,13 +630,7 @@ export const useLiveSampleRateControl = ({
     applyFrequencyRangeIfChanged,
     canUseWholeChannel,
     frequencyRange,
-    // Both are read below and both are derived from the selected mode and the
-    // channel span — not from the range. Leaving them out let this effect run
-    // with a stale whole-channel snapshot until an unrelated render refreshed it.
-    isWholeChannelMode,
     requestedSampleRateHz,
-    startingAnchorPosition,
-    wholeChannelSampleRate,
   ]);
 
   return {

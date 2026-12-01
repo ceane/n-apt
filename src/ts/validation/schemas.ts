@@ -13,6 +13,9 @@ export const CenterFrequencyHzSchema = z.number().int().nonnegative();
 export const RxCenterFrequencyHzSchema = CenterFrequencyHzSchema.min(1).max(
   4_294_967_295,
 );
+// The app's strict CSP disallows string evaluation. Disable Zod's JIT probe
+// before constructing schemas so it never attempts `new Function` at runtime.
+z.config({ jitless: true });
 
 // Preprocesses null values to undefined so they map properly to optional types rather than null
 const _nullableToOptional = <T extends z.ZodTypeAny>(schema: T) =>
@@ -132,6 +135,13 @@ export const DeviceProfileSchema = z.object({
         })
         .nullable()
         .optional(),
+    })
+    .nullable()
+    .optional(),
+  tx_stream_recovery: z
+    .object({
+      failure_kind: z.string(),
+      message: z.string(),
     })
     .nullable()
     .optional(),
@@ -275,6 +285,17 @@ export const SourceInfoSchema = z.object({
   loading_attempt: z.number().int().nonnegative(),
   loading_attempt_max: z.number().int().nonnegative(),
   supports_approx_dbm: z.boolean(),
+  tx_underrun_guard: z
+    .object({
+      state: z.string(),
+      usb_api_version: z.number().int().nonnegative().optional(),
+      threshold_bytes: z.number().int().nonnegative().optional(),
+      shortfalls: z.number().int().nonnegative().optional(),
+      longest_shortfall_bytes: z.number().int().nonnegative().optional(),
+      message: z.string().optional(),
+    })
+    .nullable()
+    .optional(),
   iq_format: z
     .object({
       element_type: z.literal("u8"),
@@ -557,6 +578,7 @@ export const WebSocketMessageSchema = z.union([
     scope: z.literal("device").optional(),
     status: z.enum(["standby", "transmitting"]),
     txDevice: z.string().optional(),
+    txSourceId: z.string().optional(),
     serialNumber: z.string().optional(),
     centerFrequencyHz: CenterFrequencyHzSchema.optional(),
     bandwidthHz: z.number().optional(),

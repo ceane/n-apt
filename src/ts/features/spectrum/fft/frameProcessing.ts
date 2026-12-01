@@ -9,6 +9,7 @@ import {
   resolvePanZoomForDisplayRange,
   sourceCoversMirroredDisplay,
 } from "@n-apt/math/basebandMirror";
+import type { LiveFrameData } from "@n-apt/consts/schemas/websocket";
 
 // History belongs to the settings that produced a frame, not the current UI
 // intent: an in-flight old frame can arrive after the UI clears its caches.
@@ -170,7 +171,7 @@ export const resolveLiveSpectrumCoordinateModel = ({
 };
 
 export interface LiveSpectrumPaintContract {
-  /** Pan/zoom axis — always the frame's CF ± fs/2. */
+  /** Pan/zoom axis; may follow a newly requested rate before its frame arrives. */
   paintViewportRange: { min: number; max: number };
   sourceFrequencyRange: { min: number; max: number };
   /** Absolute Hz the gesture is looking at. */
@@ -179,16 +180,133 @@ export interface LiveSpectrumPaintContract {
   panOffsetHz: number;
 }
 
+type PendingSpectrumFrameIdentity = Pick<
+  LiveFrameData,
+  "source_id" | "stream_epoch" | "frame_status" | "is_tx_preview" | "is_mock_tx_preview"
+>;
+
+const framePresentationKind = (
+  frame: PendingSpectrumFrameIdentity,
+): "receiving" | "standby" | "transmitting" | "tx-preview" | "mock-tx-preview" => {
+  if (frame.is_mock_tx_preview === true) return "mock-tx-preview";
+  if (frame.is_tx_preview === true) return "tx-preview";
+  if (frame.frame_status === "standby") return "standby";
+  if (frame.frame_status === "transmitting") return "transmitting";
+  return "receiving";
+};
+
+/**
+ * A pending FFT may keep painting the resident spectrum only while both
+ * frames belong to the same explicitly identified stream epoch and RX/TX
+ * presentation. Legacy frames have no epoch ownership and are not reusable.
+ */
+export const canReuseResidentSpectrumWhileWorkerPending = (
+  incoming: PendingSpectrumFrameIdentity | null | undefined,
+  resident: PendingSpectrumFrameIdentity | null | undefined,
+): boolean =>
+  !!incoming &&
+  !!resident &&
+  typeof incoming.source_id === "string" &&
+  incoming.source_id.length > 0 &&
+  incoming.source_id === resident.source_id &&
+  Number.isFinite(incoming.stream_epoch) &&
+  Number.isFinite(resident.stream_epoch) &&
+  incoming.stream_epoch === resident.stream_epoch &&
+  framePresentationKind(incoming) === framePresentationKind(resident);
+
+export const shouldRunSpectrumSpikeAnalysis = ({
+  enabled,
+  hasNewData,
+  shouldReprocessCurrentFrame,
+  workerPending = false,
+}: {
+  enabled: boolean;
+  hasNewData: boolean;
+  shouldReprocessCurrentFrame: boolean;
+  /** A pending replacement must not cause the resident frame to be analyzed again. */
+  workerPending?: boolean;
+}): boolean =>
+  enabled &&
+  !workerPending &&
+  (hasNewData || shouldReprocessCurrentFrame);
+
+export const shouldAdvanceSpectrumSpikeHistory = ({
+  hasNewData,
+  isFresh,
+  workerPending = false,
+}: {
+  hasNewData: boolean;
+  isFresh: boolean;
+  /** The incoming frame has no spectrum yet while its worker job is pending. */
+  workerPending?: boolean;
+}): boolean => hasNewData && isFresh && !workerPending;
+
+export const shouldResetSpectrumSpikeHistory = ({
+  previousScope,
+  nextScope,
+  previousRange,
+  nextRange,
+}: {
+  previousScope: string | null;
+  nextScope: string;
+  previousRange: { min: number; max: number };
+  nextRange: { min: number; max: number };
+}): boolean =>
+  previousScope !== nextScope ||
+  !Number.isFinite(previousRange.min) ||
+  !Number.isFinite(previousRange.max) ||
+  previousRange.min !== nextRange.min ||
+  previousRange.max !== nextRange.max;
+
+export const shouldAcceptSpectrumSpikeAnalysisResult = (
+  resultScope: string,
+  currentScope: string,
+): boolean => resultScope === currentScope;
+
+
+
+/**
+ * A cached FFT can be redrawn against a moving viewport only when its full
+ * requested band is backed by acquired bins. In mirror mode, negative display
+ * frequencies are covered by the reflected acquisition interval.
+ */
+export const isSpectrumViewportCoveredByAcquisition = ({
+  displayRange,
+  sourceFrequencyRange,
+  mirrorEnabled,
+}: {
+  displayRange: { min: number; max: number };
+  sourceFrequencyRange: { min: number; max: number };
+  mirrorEnabled: boolean;
+}): boolean => {
+  if (mirrorEnabled) {
+    return sourceCoversMirroredDisplay(
+      sourceFrequencyRange,
+      displayRange,
+      mirrorPresentationCoverageSlackHz(sourceFrequencyRange),
+    );
+  }
+  return (
+    displayRange.min >= sourceFrequencyRange.min - 1 &&
+    displayRange.max <= sourceFrequencyRange.max + 1
+  );
+};
+
 /**
  * FFTCanvas wiring: Redux pan is measured against a start-anchored request
  * while IQ bins are labeled by the live frame. Re-base pan/zoom onto the
  * acquisition axis before prepareSpectrumRenderData or the GPU |f| fold paints
- * a channel-sized island with floor on both sides.
+ * a channel-sized island with floor on both sides. A gesture redraw may follow
+ * the requested viewport only when the cached frame fully covers it, so a
+ * retune never exposes a blank edge while replacement data is in flight.
  */
 export const resolveLiveSpectrumPaintContract = ({
   requestedViewRange,
   sourceFrequencyRange,
   activeSampleRateHz,
+  allowCoveredLiveViewport = false,
+  allowPendingLiveViewport = false,
+  isTxMonitorFrame = false,
   zoom,
   panOffsetHz,
   mirrorEnabled,
@@ -198,6 +316,12 @@ export const resolveLiveSpectrumPaintContract = ({
   sourceFrequencyRange: { min: number; max: number };
   /** Global rate selected for the live source, if known. */
   activeSampleRateHz?: number | null;
+  /** Let an interaction redraw only when the cached FFT covers the whole view. */
+  allowCoveredLiveViewport?: boolean;
+  /** Keep the resident frame's true source axis while a replacement FFT is pending. */
+  allowPendingLiveViewport?: boolean;
+  /** TX previews and monitor frames always keep their measured frequency axis. */
+  isTxMonitorFrame?: boolean;
   zoom: number;
   panOffsetHz: number;
   mirrorEnabled: boolean;
@@ -221,10 +345,14 @@ export const resolveLiveSpectrumPaintContract = ({
   if (!(safeSourceRange.max > safeSourceRange.min)) {
     safeSourceRange.max = safeSourceRange.min + 1;
   }
-  const safeRequestedRange = {
+  const requestedRange = {
     min: Number.isFinite(requestedViewRange.min) ? requestedViewRange.min : 0,
     max: Number.isFinite(requestedViewRange.max) ? requestedViewRange.max : 0,
   };
+  const safeRequestedRange =
+    requestedRange.max > requestedRange.min
+      ? requestedRange
+      : { ...safeSourceRange };
   const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
   const safePan = Number.isFinite(panOffsetHz) ? panOffsetHz : 0;
   const requestedBaseSpan = safeRequestedRange.max - safeRequestedRange.min;
@@ -249,6 +377,66 @@ export const resolveLiveSpectrumPaintContract = ({
     requestedBaseSpan > 0 &&
     sourceSpan > requestedBaseSpan + 1 &&
     acceptedFrameMatchesActiveRate;
+  const requestedViewMatchesPendingRate =
+    !mirrorEnabled &&
+    !isPaused &&
+    activeRate !== null &&
+    requestedBaseSpan > 0 &&
+    Math.abs(requestedBaseSpan - activeRate) <= Math.max(1_000, activeRate * 0.001) &&
+    !acceptedFrameMatchesActiveRate;
+  const requestedCoordinates = resolveLiveSpectrumCoordinateModel({
+    viewportBaseRange: safeRequestedRange,
+    sourceRange: safeSourceRange,
+    zoom: safeZoom,
+    panOffsetHz: safePan,
+    mirrorEnabled,
+  });
+  if (isTxMonitorFrame || (allowPendingLiveViewport && !isPaused)) {
+    const pendingViewportIsCovered = isSpectrumViewportCoveredByAcquisition({
+      displayRange: requestedCoordinates.displayRange,
+      sourceFrequencyRange: safeSourceRange,
+      mirrorEnabled,
+    });
+    // Honor zoom and pan while the resident frame covers the whole view. If
+    // it does not, keep its complete axis visible until the replacement FFT
+    // arrives instead of exposing uncovered bins at the floor.
+    return {
+      paintViewportRange: pendingViewportIsCovered
+        ? safeRequestedRange
+        : safeSourceRange,
+      sourceFrequencyRange: safeSourceRange,
+      displayRange: pendingViewportIsCovered
+        ? requestedCoordinates.displayRange
+        : safeSourceRange,
+      zoom: pendingViewportIsCovered ? safeZoom : 1,
+      panOffsetHz: pendingViewportIsCovered
+        ? requestedCoordinates.clampedPan
+        : 0,
+    };
+  }
+  const requestedViewWithNegativeResidentFrame =
+    safeRequestedRange.min >= 0 &&
+    requestedBaseSpan > 0 &&
+    (mirrorEnabled || requestedCoordinates.displayRange.min >= 0) &&
+    safeSourceRange.min < 0;
+  if (
+    requestedViewMatchesPendingRate ||
+    (requestedViewWithNegativeResidentFrame && !stalePositiveWholeView)
+  ) {
+    // Keep the selected sample-rate window on the VFO during a retune. The
+    // GPU still maps bins against their actual source axis, leaving uncovered
+    // frequencies at the floor until the wider acquisition frame arrives.
+    // A fallback frame can straddle DC even though the requested view is
+    // positive. Preserve explicit mirrored pans too; changing the producer's
+    // axis must not shift either view just to fit the resident frame.
+    return {
+      paintViewportRange: safeRequestedRange,
+      sourceFrequencyRange: safeSourceRange,
+      displayRange: requestedCoordinates.displayRange,
+      zoom: safeZoom,
+      panOffsetHz: requestedCoordinates.clampedPan,
+    };
+  }
   const requestedViewportRange = stalePositiveWholeView
     ? safeSourceRange
     : safeRequestedRange;
@@ -304,25 +492,38 @@ export const resolveLiveSpectrumPaintContract = ({
     !mirrorEnabled &&
     gestureView.displayRange.min >= presentationSourceRange.min &&
     gestureView.displayRange.max <= presentationSourceRange.max;
+  // A live cache is only safe to repaint when the entire view is backed by
+  // acquired bins. Partial coverage would floor an edge until the next radio
+  // frame arrives, which looks like a blank/clipped plot during a retune.
+  const liveViewportCoveredBySource =
+    allowCoveredLiveViewport &&
+    !isPaused &&
+    isSpectrumViewportCoveredByAcquisition({
+      displayRange: gestureView.displayRange,
+      sourceFrequencyRange: presentationSourceRange,
+      mirrorEnabled,
+    });
   const displayRange = isPaused
     ? mirrorEnabled || pausedPositiveViewIsCovered
       ? gestureView.displayRange
       : safeSourceRange
-    : Number.isFinite(requestedDisplaySpan) &&
-        Number.isFinite(sourceSpan) &&
-        presentationSourceSpan > 0 &&
-        requestedDisplaySpan > presentationSourceSpan + 1
-      ? mirrorEnabled
-        ? residentMirrorRange
-        : safeSourceRange
-      : mirrorEnabled
-        ? mirrorGestureCovered
-          ? gestureView.displayRange
-          : residentMirrorRange
-        : gestureView.displayRange.min >= presentationSourceRange.min &&
-            gestureView.displayRange.max <= presentationSourceRange.max
-          ? gestureView.displayRange
-          : presentationSourceRange;
+    : liveViewportCoveredBySource
+      ? gestureView.displayRange
+      : Number.isFinite(requestedDisplaySpan) &&
+          Number.isFinite(sourceSpan) &&
+          presentationSourceSpan > 0 &&
+          requestedDisplaySpan > presentationSourceSpan + 1
+        ? mirrorEnabled
+          ? residentMirrorRange
+          : safeSourceRange
+        : mirrorEnabled
+          ? mirrorGestureCovered
+            ? gestureView.displayRange
+            : residentMirrorRange
+          : gestureView.displayRange.min >= presentationSourceRange.min &&
+              gestureView.displayRange.max <= presentationSourceRange.max
+            ? gestureView.displayRange
+            : presentationSourceRange;
   // Non-paused lagging frames may retain their complete resident axis. A
   // paused same-bandwidth retune has already adopted the universal requested
   // axis above, so this rebase cannot restore the pre-pause center.
@@ -337,11 +538,15 @@ export const resolveLiveSpectrumPaintContract = ({
       ? displayRange
       : { min: displayRange.max, max: displayRange.min };
   return {
-    paintViewportRange: presentationSourceRange,
+    paintViewportRange: liveViewportCoveredBySource
+      ? safeRequestedRange
+      : presentationSourceRange,
     sourceFrequencyRange: presentationSourceRange,
     displayRange: normalizedDisplayRange,
-    zoom: rebased.zoom,
-    panOffsetHz: rebased.panOffsetHz,
+    zoom: liveViewportCoveredBySource ? safeZoom : rebased.zoom,
+    panOffsetHz: liveViewportCoveredBySource
+      ? gestureView.clampedPan
+      : rebased.panOffsetHz,
   };
 };
 

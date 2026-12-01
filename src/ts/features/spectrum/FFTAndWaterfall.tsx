@@ -385,7 +385,7 @@ const FFTAndWaterfall = forwardRef<FFTCanvasHandle, FFTAndWaterfallProps>(
       loadingPlaceholderTimeoutRef.current = window.setTimeout(() => {
         setShouldShowLoadingPlaceholder(true);
         loadingPlaceholderTimeoutRef.current = null;
-      }, props.loadingPlaceholderDelayMs ?? 160);
+      }, props.loadingPlaceholderDelayMs ?? 500);
 
       return () => {
         if (loadingPlaceholderTimeoutRef.current) {
@@ -553,6 +553,7 @@ const FFTAndWaterfall = forwardRef<FFTCanvasHandle, FFTAndWaterfallProps>(
               txSliderAllowed={canShowTxSlider}
               interactionDisabled={isGlobalLoading}
               awaitingDeviceData={sharedAwaitingDeviceData}
+              deferLoadingPlaceholder={!shouldRenderPlaceholderNow}
               placeholderSourceLabel={props.placeholderSourceLabel}
               placeholderPaneLabel="FFT"
               placeholderErrorReason={placeholderErrorReason}

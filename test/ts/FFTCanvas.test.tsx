@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import fs from "node:fs";
 import path from "node:path";
+import fc from "fast-check";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import FFTCanvas from "@n-apt/spectrum/FFTCanvas";
@@ -41,6 +42,8 @@ import { NATIVE_CLASSIFIER_DOWNLOADS_STORAGE_KEY } from "@n-apt/classification/n
 const processIqToDbmSpectrumMock = jest.fn(() => new Float32Array([1, 2, 3]));
 const cleanupSpectrumMock = jest.fn();
 const drawSpectrumMock = jest.fn(() => true);
+const mockGridOverlayRenderer = {};
+const mockMarkersOverlayRenderer = {};
 
 const canvasDefaultState = createTestStore().getState();
 const canvasTestState = {
@@ -72,12 +75,35 @@ it("keeps the mirrored pan publisher usable after lifecycle cleanup", () => {
     const scheduler = createVizPanScheduler(publish);
 
     scheduler.submit(-4, "gesture");
+    expect(publish).toHaveBeenLastCalledWith(-4);
     scheduler.cancel();
     scheduler.submit(-8, "gesture");
-    expect(publish).not.toHaveBeenCalled();
+    expect(publish).toHaveBeenCalledTimes(1);
     jest.advanceTimersByTime(50);
 
     expect(publish).toHaveBeenLastCalledWith(-8);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it("publishes the first mirror-pan tick immediately and coalesces the rest", () => {
+  jest.useFakeTimers();
+  const publish = jest.fn();
+  try {
+    const scheduler = createVizPanScheduler(publish);
+
+    scheduler.submit(-4, "gesture");
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(publish).toHaveBeenLastCalledWith(-4);
+
+    scheduler.submit(-8, "gesture");
+    expect(publish).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(50);
+
+    expect(publish).toHaveBeenCalledTimes(2);
+    expect(publish).toHaveBeenLastCalledWith(-8);
+    scheduler.cancel();
   } finally {
     jest.useRealTimers();
   }
@@ -206,8 +232,8 @@ jest.mock("@n-apt/spectrum/hooks/useWebGPUInit", () => ({
     isInitializingWebGPU: false,
     webgpuDeviceRef: { current: null },
     webgpuFormatRef: { current: null },
-    gridOverlayRendererRef: { current: null },
-    markersOverlayRendererRef: { current: null },
+    gridOverlayRendererRef: { current: mockGridOverlayRenderer },
+    markersOverlayRendererRef: { current: mockMarkersOverlayRenderer },
     spikesOverlayRendererRef: { current: null },
     overlayDirtyRef: { current: { grid: false, markers: false } },
   }),
@@ -217,8 +243,8 @@ jest.mock("@n-apt/spectrum/hooks/useWebGPUInit", () => ({
     webgpuEnabled: false,
     webgpuDeviceRef: { current: null },
     webgpuFormatRef: { current: null },
-    gridOverlayRendererRef: { current: null },
-    markersOverlayRendererRef: { current: null },
+    gridOverlayRendererRef: { current: mockGridOverlayRenderer },
+    markersOverlayRendererRef: { current: mockMarkersOverlayRenderer },
     spikesOverlayRendererRef: { current: null },
     overlayDirtyRef: { current: { grid: false, markers: false } },
   }),
@@ -475,7 +501,7 @@ const testWhenClassifierSourceUnavailable = hasEncryptedClassifierSource
     ).toBe(false);
   });
 
-  it("does not reproject a live cached frame before the replacement frame arrives", () => {
+  it("reprojects a live cached frame only while its acquisition fully covers the new view", () => {
     expect(
       shouldRepaintCachedSpectrumForViewportChange({
         hasNewData: false,
@@ -484,6 +510,19 @@ const testWhenClassifierSourceUnavailable = hasEncryptedClassifierSource
         zoomChanged: true,
         panChanged: true,
         isPaused: false,
+        hasFullAcquisitionCoverage: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldRepaintCachedSpectrumForViewportChange({
+        hasNewData: false,
+        shouldReprocessCurrentFrame: false,
+        hasCachedWaveform: true,
+        zoomChanged: false,
+        panChanged: false,
+        rangeChanged: true,
+        isPaused: false,
+        hasFullAcquisitionCoverage: false,
       }),
     ).toBe(false);
   });
@@ -888,6 +927,50 @@ const testWhenClassifierSourceUnavailable = hasEncryptedClassifierSource
     expect(onVizPanChange).toHaveBeenCalledWith(0);
   });
 
+  it("keeps FFT overlays when a current frame arrives before loading clears", async () => {
+    drawSpectrumMock.mockClear();
+    const currentFrame = {
+      source_id: "source",
+      waveform: new Float32Array([1, 2, 3, 4]),
+    };
+
+    render(
+      <TestWrapper>
+        <MemoryRouter>
+          <SpectrumProvider>
+            <ThemeProvider theme={mockTheme}>
+              <FFTCanvas
+                {...defaultProps}
+                dataRef={{ current: currentFrame }}
+                awaitingDeviceData
+              />
+            </ThemeProvider>
+          </SpectrumProvider>
+        </MemoryRouter>
+      </TestWrapper>,
+    );
+
+    await waitFor(() => expect(drawSpectrumMock).toHaveBeenCalled());
+    const calls = drawSpectrumMock.mock.calls as unknown as Array<
+      [{ gridOverlayRenderer?: unknown; markersOverlayRenderer?: unknown }]
+    >;
+    const renderOptions = calls[calls.length - 1]?.[0];
+
+    expect(renderOptions?.gridOverlayRenderer).toBe(mockGridOverlayRenderer);
+    expect(renderOptions?.markersOverlayRenderer).toBe(
+      mockMarkersOverlayRenderer,
+    );
+  });
+
+  it("does not invent a loading placeholder while the shared grace period is active", () => {
+    render(
+      <TestWrapper><MemoryRouter><SpectrumProvider>
+        <FFTCanvas {...defaultProps} dataRef={{ current: null }} deferLoadingPlaceholder />
+      </SpectrumProvider></MemoryRouter></TestWrapper>,
+    );
+    expect(screen.queryByText("Waiting for the first frame to arrive.")).not.toBeInTheDocument();
+  });
+
   it("shows a loading placeholder with the source label while awaiting data", async () => {
     render(
       <TestWrapper>
@@ -1202,6 +1285,27 @@ const testWhenClassifierSourceUnavailable = hasEncryptedClassifierSource
     await new Promise((resolve) => setTimeout(resolve, 30));
 
     expect(dataRef.current).toBe(previousFrame);
+  });
+
+  it("does not resize the painted canvas when a replacement source frame arrives", async () => {
+    const dataRef = { current: { source_id: "mock-apt", waveform: new Float32Array([1, 2, 3, 4]) } as any };
+    const renderCanvas = (source: string) => (
+      <TestWrapper><MemoryRouter><SpectrumProvider><ThemeProvider theme={mockTheme}>
+        <FFTCanvas {...defaultProps} dataRef={dataRef} expectedSourceId={source} visualizerSessionKey={source} />
+      </ThemeProvider></SpectrumProvider></MemoryRouter></TestWrapper>
+    );
+    drawSpectrumMock.mockClear();
+    const { rerender } = render(renderCanvas("mock-apt"));
+    await waitFor(() => expect(drawSpectrumMock).toHaveBeenCalled());
+    const canvas = screen.getByTestId("fft-spectrum-gpu-canvas") as HTMLCanvasElement;
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, "width")!;
+    const resize = jest.fn();
+    Object.defineProperty(canvas, "width", { configurable: true, get: () => descriptor.get!.call(canvas), set: value => { resize(value); descriptor.set!.call(canvas, value); } });
+    dataRef.current = { source_id: "rtl-sdr", waveform: new Float32Array([4, 3, 2, 1]) };
+    drawSpectrumMock.mockClear();
+    rerender(renderCanvas("rtl-sdr"));
+    await waitFor(() => expect(drawSpectrumMock).toHaveBeenCalled());
+    expect(resize).not.toHaveBeenCalled();
   });
 
   it("repaints a paused canvas when a stale source frame arrives after a reset", async () => {
@@ -1607,6 +1711,116 @@ const testWhenClassifierSourceUnavailable = hasEncryptedClassifierSource
     });
   });
 
+  it("saves the leaving source history before handling the next source frame", async () => {
+    const machine = createFFTVisualizerMachine();
+    const history = new Uint8Array([10, 20, 30, 255]);
+    machine.persist("source-a", { waveform: new Float32Array([1,2,3,4]), waterfallTextureSnapshot: history, waterfallTextureMeta: { width: 1, height: 1, writeRow: 0 }, waterfallBuffer: null, waterfallDims: null });
+    const dataRef = { current: { source_id: "source-a", waveform: new Float32Array([1,2,3,4]) } as any };
+    const draw = (source: string) => <TestWrapper><MemoryRouter><SpectrumProvider><ThemeProvider theme={mockTheme}>
+      <FFTCanvas {...defaultProps} dataRef={dataRef} expectedSourceId={source} visualizerSessionKey={source} visualizerMachine={machine} presentationPolicy={{ clearStalePresentation: true, suppressStaleFrames: true, preserveMatchingPresentation: false }} />
+    </ThemeProvider></SpectrumProvider></MemoryRouter></TestWrapper>;
+    const view = render(draw("source-a"));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
+    dataRef.current = { source_id: "source-b", waveform: new Float32Array([4,3,2,1]) };
+    view.rerender(draw("source-b"));
+    expect(machine.restore("source-a")?.waterfallTextureSnapshot).toEqual(history);
+    view.unmount();
+  });
+
+  it("keeps a target source's waterfall when its first frame arrives after switching", async () => {
+    const machine = createFFTVisualizerMachine();
+    const history = new Uint8Array([40, 50, 60, 255]);
+    const snapshot = {
+      waveform: new Float32Array([1, 2, 3, 4]),
+      waterfallTextureSnapshot: history,
+      waterfallTextureMeta: { width: 1, height: 1, writeRow: 0 },
+      waterfallBuffer: new Uint8ClampedArray(history),
+      waterfallDims: { width: 1, height: 1 },
+    };
+    machine.persist("source-b", snapshot);
+    const dataRef = {
+      current: {
+        source_id: "source-a",
+        waveform: new Float32Array([1, 2, 3, 4]),
+      } as any,
+    };
+    const draw = (source: string) => (
+      <TestWrapper>
+        <MemoryRouter>
+          <SpectrumProvider>
+            <ThemeProvider theme={mockTheme}>
+              <FFTCanvas
+                {...defaultProps}
+                dataRef={dataRef}
+                expectedSourceId={source}
+                visualizerSessionKey={source}
+                visualizerMachine={machine}
+                presentationPolicy={{
+                  clearStalePresentation: true,
+                  suppressStaleFrames: true,
+                  preserveMatchingPresentation: false,
+                }}
+              />
+            </ThemeProvider>
+          </SpectrumProvider>
+        </MemoryRouter>
+      </TestWrapper>
+    );
+    drawSpectrumMock.mockClear();
+    const view = render(draw("source-a"));
+    await waitFor(() => expect(drawSpectrumMock).toHaveBeenCalled());
+    view.rerender(draw("source-b"));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    dataRef.current = {
+      source_id: "source-b",
+      waveform: new Float32Array([4, 3, 2, 1]),
+    };
+    drawSpectrumMock.mockClear();
+    view.rerender(draw("source-b"));
+    await waitFor(() => expect(drawSpectrumMock).toHaveBeenCalled());
+    view.unmount();
+    expect(machine.restore("source-b")?.waterfallTextureSnapshot).toEqual(
+      history,
+    );
+  });
+
+  it("restores another device's history after a prior reconnect", async () => {
+    const machine = createFFTVisualizerMachine();
+    const history = new Uint8Array([7, 8, 9, 255]);
+    machine.persist("source-b", {
+      waveform: null,
+      waterfallTextureSnapshot: history,
+      waterfallTextureMeta: { width: 1, height: 1, writeRow: 0 },
+      waterfallBuffer: null,
+      waterfallDims: null,
+    });
+    const draw = (source: string) => (
+      <TestWrapper>
+        <MemoryRouter>
+          <SpectrumProvider>
+            <ThemeProvider theme={mockTheme}>
+              <FFTCanvas
+                {...defaultProps}
+                isPaused
+                visualizerSessionKey={source}
+                visualizerMachine={machine}
+                webGpuStreamResetEpoch={1}
+              />
+            </ThemeProvider>
+          </SpectrumProvider>
+        </MemoryRouter>
+      </TestWrapper>
+    );
+    const view = render(draw("source-a"));
+    view.rerender(draw("source-b"));
+    view.unmount();
+    expect(machine.restore("source-b")?.waterfallTextureSnapshot).toEqual(
+      history,
+    );
+  });
+
   it("clears the persisted session when waterfall reset is requested", async () => {
     const machine = createFFTVisualizerMachine();
     const onResetWaterfallCleared = jest.fn();
@@ -1729,7 +1943,7 @@ const testWhenClassifierSourceUnavailable = hasEncryptedClassifierSource
     });
   });
 
-  it("uses the canonical source rate instead of stale Mock APT frame metadata", () => {
+  it("uses HackRF frame rate instead of stale source props", () => {
     expect(
       resolveLiveFrameRenderableFrequencyRange({
         currentFrame: {
@@ -1739,15 +1953,101 @@ const testWhenClassifierSourceUnavailable = hasEncryptedClassifierSource
         requestedRange: { min: 18_000, max: 4_390_000 },
         propsCenterFrequencyHz: 1_618_000,
         propsHardwareSampleRateHz: 3_200_000,
-        deviceKind: "mock_apt",
-        backend: "mock_apt",
-        deviceName: "Mock APT SDR",
-        isRtlSdr: true,
+        deviceKind: "hackrf_one",
+        backend: "hackrf_one",
+        deviceName: "HackRF One",
+        isRtlSdr: false,
       }),
     ).toEqual({
       min: 18_000,
-      max: 3_218_000,
+      max: 4_390_000,
     });
+  });
+
+  it("renders the full 3.2 MHz view from DC when the requested edge is short", () => {
+    expect(
+      resolveLiveFrameRenderableFrequencyRange({
+        currentFrame: {
+          center_frequency_hz: 1_600_000,
+          sample_rate: 3_200_000,
+        } as any,
+        requestedRange: { min: 0, max: 3_186_300 },
+        propsCenterFrequencyHz: 1_600_000,
+        propsHardwareSampleRateHz: 3_200_000,
+        deviceKind: "mock_apt",
+        backend: "mock_apt",
+        deviceName: "Mock APT SDR",
+        isRtlSdr: false,
+      }),
+    ).toEqual({
+      min: 0,
+      max: 3_200_000,
+    });
+  });
+
+  it("keeps the rendered VFO range aligned with fuzzed frame center and sample rate", () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 10_000_000, max: 6_000_000_000 }),
+        fc.integer({ min: 500_000, max: 20_000_000 }),
+        fc.integer({ min: 100_000, max: 25_000_000 }),
+        (centerHz, frameRateHz, stalePropsRateHz) => {
+          const expected = {
+            min: centerHz - frameRateHz / 2,
+            max: centerHz + frameRateHz / 2,
+          };
+          expect(
+            resolveLiveFrameRenderableFrequencyRange({
+              currentFrame: {
+                center_frequency_hz: centerHz,
+                sample_rate: frameRateHz,
+              } as any,
+              requestedRange: expected,
+              propsCenterFrequencyHz: centerHz + 5_000_000,
+              propsHardwareSampleRateHz: stalePropsRateHz,
+              deviceKind: "hackrf_one",
+              backend: "hackrf_one",
+              deviceName: "HackRF One",
+              isRtlSdr: false,
+            }),
+          ).toEqual(expected);
+        },
+      ),
+    );
+  });
+
+  it("clamps fuzzed HackRF viewports to the frame's center and sample-rate window", () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 10_000_000, max: 6_000_000_000 }),
+        fc.integer({ min: 500_000, max: 20_000_000 }),
+        fc.integer({ min: 1, max: 20_000_000 }),
+        fc.integer({ min: -2_000_000, max: 2_000_000 }),
+        (centerHz, frameRateHz, requestedSpan, offsetFactor) => {
+          const span = Math.min(frameRateHz, requestedSpan);
+          const offsetHz = offsetFactor * frameRateHz / 1_000_000;
+          const range = resolveLiveFrameRenderableFrequencyRange({
+            currentFrame: {
+              center_frequency_hz: centerHz,
+              sample_rate: frameRateHz,
+            } as any,
+            requestedRange: {
+              min: centerHz + offsetHz,
+              max: centerHz + offsetHz + span,
+            },
+            propsCenterFrequencyHz: centerHz - frameRateHz,
+            propsHardwareSampleRateHz: Math.max(100_000, frameRateHz / 2),
+            deviceKind: "hackrf_one",
+            backend: "hackrf_one",
+            deviceName: "HackRF One",
+            isRtlSdr: false,
+          });
+          expect(range.min).toBeGreaterThanOrEqual(centerHz - frameRateHz / 2 - 1e-6);
+          expect(range.max).toBeLessThanOrEqual(centerHz + frameRateHz / 2 + 1e-6);
+          expect(range.max - range.min).toBeCloseTo(span, 5);
+        },
+      ),
+    );
   });
 
   it("uses Mock Tx dBm calibration for Mock APT receive view while Tx is active", () => {

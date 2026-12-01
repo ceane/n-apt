@@ -27,6 +27,7 @@ import {
   isMockDevice,
   isMockTxSource,
 } from "@n-apt/app/infrastructure/services/deviceCapabilities";
+import { browserPipelineMetrics } from "@n-apt/app/infrastructure/performance/pipelineMetrics";
 import { useLocation } from "react-router";
 import {
   FRONTEND_VISUALIZER_DEFAULTS,
@@ -135,11 +136,15 @@ import {
   shouldSkipSelectedSourcePersistence,
 } from "@n-apt/spectrum/utils/sourcePersistence";
 import {
-  clampRtlSdrFrequencyRangeToHardwareWindow,
+  clampFrequencyRangeToHardwareWindow,
   isHackrfDevice,
   isRtlSdrDevice,
   resolveSourceSampleRateHz,
 } from "@n-apt/app/infrastructure/io/sdrSampleRateGuards";
+import {
+  clampVizZoom,
+  getStableVizPanForZoomChange,
+} from "@n-apt/spectrum/utils/visualizationZoom";
 import {
   resolveSourceFrequencyRangeSync,
   shouldSkipDeviceFrequencyRangeEcho,
@@ -537,6 +542,7 @@ export const shouldRequestPausedPreview = (
   txBindingSourceId?: string | null,
 ): boolean => {
   if (!source) return false;
+  if (source.id === txBindingSourceId) return false;
   if (source.status === "transmitting") return false;
   // SpectrumRoute owns Mock Tx one-shots; stacking an incomplete request here
   // can leave the monitor on a noise-floor / Loading path.
@@ -838,11 +844,17 @@ export const resolveClientPauseState = ({
   localPaused,
   manuallyPaused,
   autoPaused,
+  resumedOnSelection = false,
 }: {
   localPaused?: boolean;
   manuallyPaused: boolean;
   autoPaused: boolean;
-}): boolean => localPaused === true || manuallyPaused || autoPaused;
+  /** Ignore the prior render's local pause while committing an auto-resume. */
+  resumedOnSelection?: boolean;
+}): boolean =>
+  resumedOnSelection
+    ? false
+    : localPaused === true || manuallyPaused || autoPaused;
 
 /**
  * Compute a button toggle from client-owned state, not a possibly stale
@@ -990,7 +1002,7 @@ export const LIVE_CONTROL_DEFAULTS = {
   hackrfAmpEnabled: false,
   hackrfBasebandBandwidth: 3_200_000,
   ppm: 1,
-  useAppPpmCorrection: true,
+  useAppPpmCorrection: false,
   tunerAGC: false,
   rtlAGC: false,
 };
@@ -1130,6 +1142,91 @@ export const resolveLiveAcquisitionBounds = ({
   return getAvailableSpectrumBounds(null);
 };
 
+export const resolveInitialLiveFrequencyRange = ({
+  frameRange,
+  sampleRateHz,
+  centerFrequencyHz,
+  hardwareBounds,
+}: {
+  frameRange: FrequencyRange;
+  sampleRateHz?: number | null;
+  centerFrequencyHz?: number | null;
+  hardwareBounds?: FrequencyRange | null;
+}): FrequencyRange => {
+  if (
+    typeof centerFrequencyHz !== "number" ||
+    !Number.isFinite(centerFrequencyHz) ||
+    typeof sampleRateHz !== "number" ||
+    !Number.isFinite(sampleRateHz) ||
+    sampleRateHz <= 0
+  ) {
+    return frameRange;
+  }
+
+  // Signal-area edges describe channel coverage, not the SDR's acquired IQ
+  // window. Initialize from the accepted tuner center and sample rate, then
+  // clamp only to device frequency capability. Clamping to the channel's
+  // max_hz shortens A's 3.2 MHz view to 3.1863 MHz and changes its center.
+  const bounds = getAvailableSpectrumBounds(hardwareBounds);
+  const span = Math.min(sampleRateHz, bounds.max - bounds.min);
+  const halfSpan = span / 2;
+  const boundedCenter = Math.max(
+    bounds.min + halfSpan,
+    Math.min(bounds.max - halfSpan, centerFrequencyHz),
+  );
+  return normalizeFrequencyRangeToHz({
+    min: boundedCenter - halfSpan,
+    max: boundedCenter + halfSpan,
+  });
+};
+
+export const shouldRepairClippedLiveFrequencyRange = ({
+  currentRange,
+  frameRange,
+  sampleRateHz,
+}: {
+  currentRange: FrequencyRange;
+  frameRange: FrequencyRange;
+  sampleRateHz?: number | null;
+}): boolean => {
+  if (
+    typeof sampleRateHz !== "number" ||
+    !Number.isFinite(sampleRateHz) ||
+    sampleRateHz <= 0 ||
+    !Number.isFinite(frameRange.min) ||
+    !Number.isFinite(frameRange.max) ||
+    frameRange.max <= frameRange.min ||
+    !Number.isFinite(currentRange.min) ||
+    !Number.isFinite(currentRange.max) ||
+    currentRange.max <= currentRange.min
+  ) {
+    return false;
+  }
+
+  // Match the exact legacy initializer: it anchored at the signal frame's
+  // lower edge, then clipped the requested sample-rate span to frame.max_hz.
+  const legacyMax = Math.max(
+    frameRange.min,
+    Math.min(frameRange.max, frameRange.min + sampleRateHz),
+  );
+  const currentSpan = currentRange.max - currentRange.min;
+  const nearFullSampleWindow = currentSpan >= sampleRateHz * 0.99;
+  if (!nearFullSampleWindow || legacyMax - frameRange.min >= sampleRateHz) {
+    // If current frame metadata has since grown, the persisted legacy maximum
+    // may sit below its new max_hz. Accept that same lower-edge-anchored,
+    // near-full window as the clipped predecessor.
+    return (
+      nearFullSampleWindow &&
+      Math.round(currentRange.min) === Math.round(frameRange.min) &&
+      currentRange.max < frameRange.max
+    );
+  }
+  return (
+    Math.round(currentRange.min) === Math.round(frameRange.min) &&
+    Math.round(currentRange.max) === Math.round(legacyMax)
+  );
+};
+
 // Persisted view fields are presentation-only; device-owned SDR options come
 // from the live stream or the Redux cold-start tune state.
 const INITIAL_SOURCE_HYDRATION_LOCAL_FIELDS = PERSISTED_SOURCE_VIEW_FIELDS;
@@ -1149,6 +1246,10 @@ export const buildPersistedSourceViewState = (
 
 export const normalizePersistedSourceViewState = (
   persisted: Partial<SpectrumState> | null | undefined,
+  options: {
+    frequencyRange?: FrequencyRange | null;
+    allowNegativeFrequencies?: boolean;
+  } = {},
 ): Partial<SpectrumState> => {
   if (!persisted || typeof persisted !== "object") {
     return {};
@@ -1161,13 +1262,67 @@ export const normalizePersistedSourceViewState = (
       next[key] = value as never;
     }
   }
+
+  const frequencyRange = options.frequencyRange;
+  if (
+    frequencyRange &&
+    Number.isFinite(frequencyRange.min) &&
+    Number.isFinite(frequencyRange.max) &&
+    frequencyRange.max > frequencyRange.min
+  ) {
+    const rawZoomFloor = next.vizZoomFloor;
+    const safeZoomFloor = clampVizZoom(
+      typeof rawZoomFloor === "number" ? rawZoomFloor : 1,
+      1,
+    );
+    const normalizedZoomFloor = safeZoomFloor <= 1.01 ? 1 : safeZoomFloor;
+    const rawZoom = next.vizZoom;
+    const safeZoom = clampVizZoom(
+      typeof rawZoom === "number" ? rawZoom : 1,
+      normalizedZoomFloor,
+    );
+    // The UI reports zoom to one decimal place. Restore values within 1% of
+    // 1x as exactly 1x so tiny stale scale error cannot shorten a full-rate
+    // viewport (3.2 MHz / 1.0043 became 3.1863 MHz).
+    const normalizedZoom =
+      normalizedZoomFloor === 1 && safeZoom <= 1.01 ? 1 : safeZoom;
+    next.vizZoomFloor = normalizedZoomFloor;
+    next.vizZoom = normalizedZoom;
+
+    const normalizePan = (pan: unknown, zoom: number): number | undefined => {
+      if (typeof pan !== "number" || !Number.isFinite(pan)) return undefined;
+      return getStableVizPanForZoomChange({
+        currentZoom: zoom,
+        currentPan: pan,
+        nextZoom: zoom,
+        rangeMin: frequencyRange.min,
+        rangeMax: frequencyRange.max,
+        allowNegativeFrequencies: options.allowNegativeFrequencies,
+      });
+    };
+    const normalizedPan = normalizePan(next.vizPanOffset, normalizedZoom);
+    if (normalizedPan !== undefined) next.vizPanOffset = normalizedPan;
+    const normalizedFloorPan = normalizePan(
+      next.vizZoomFloorPan,
+      normalizedZoomFloor,
+    );
+    if (normalizedFloorPan !== undefined) {
+      next.vizZoomFloorPan = normalizedFloorPan;
+    }
+  }
+
   return next;
 };
 
 export const resolveInitialSourceHydrationSettings = (
   restored: Partial<SpectrumState> | null | undefined,
+  current: Partial<SpectrumState> = {},
+  allowNegativeFrequencies = false,
 ): Partial<SpectrumState> => {
-  const normalized = normalizePersistedSourceViewState(restored);
+  const normalized = normalizePersistedSourceViewState(restored, {
+    frequencyRange: current.frequencyRange,
+    allowNegativeFrequencies,
+  });
   const localSettings: Partial<SpectrumState> = {};
 
   for (const key of INITIAL_SOURCE_HYDRATION_LOCAL_FIELDS) {
@@ -1183,9 +1338,16 @@ export const resolveInitialSourceHydrationSettings = (
 export const resolveSourceSwitchDisplaySettings = (
   restored: Partial<SpectrumState> | null | undefined,
   current: Partial<SpectrumState>,
+  options: {
+    frequencyRange?: FrequencyRange | null;
+    allowNegativeFrequencies?: boolean;
+  } = {},
 ): Partial<SpectrumState> => ({
   ...current,
-  ...normalizePersistedSourceViewState(restored),
+  ...normalizePersistedSourceViewState(restored, {
+    frequencyRange: options.frequencyRange ?? current.frequencyRange,
+    allowNegativeFrequencies: options.allowNegativeFrequencies,
+  }),
 });
 
 export type SpectrumAction =
@@ -1319,7 +1481,7 @@ export const INITIAL_SPECTRUM_STATE: SpectrumState = {
   hackrfAmpEnabled: true,
   hackrfBasebandBandwidth: null,
   ppm: 0,
-  useAppPpmCorrection: true,
+  useAppPpmCorrection: false,
   tunerAGC: false,
   rtlAGC: false,
   sampleRateHz: 3_200_000,
@@ -1908,6 +2070,7 @@ export type SpectrumStoreContextValue = {
       enabled: boolean,
       device: string,
       txSettings: {
+        sourceId?: string | null;
         serialNumber: string;
         centerFrequencyHz?: number | null;
         viewCenterHz?: number | null;
@@ -1988,6 +2151,9 @@ const SpectrumProviderReal: React.FC<{ children: React.ReactNode }> = memo(
     const isVisualizerRoute = isLiveVisualizerPathname(location.pathname);
 
     const isConnected = useAppSelector((s) => s.websocket.isConnected);
+    const mirrorBelowZero = useAppSelector(
+      (s) => s.settings.mirrorIqBasebandBelowZero,
+    );
     const hardwareSpectrumBounds = useAppSelector((s) => s.demod.hardwareRange);
     const isPaused = useAppSelector((s) => s.websocket.isPaused);
     const serverPaused = useAppSelector((s) => s.websocket.serverPaused);
@@ -2150,6 +2316,7 @@ const SpectrumProviderReal: React.FC<{ children: React.ReactNode }> = memo(
     }
     const sourceSwitchCoordinator = sourceSwitchCoordinatorRef.current;
     const selectedSourceViewKeyRef = useRef<string | null>(null);
+    const committedViewSourceIdRef = useRef<string | null>(null);
     const previousSelectedSourceIdForViewRef = useRef<string | null>(
       selectedSourceId || null,
     );
@@ -2345,7 +2512,11 @@ const SpectrumProviderReal: React.FC<{ children: React.ReactNode }> = memo(
     ]);
 
     useEffect(() => {
-      if (!selectedSourceId || !selectedSourceViewKey) {
+      if (
+        !selectedSourceId ||
+        !selectedSourceViewKey ||
+        selectedSource?.id !== selectedSourceId
+      ) {
         return;
       }
 
@@ -2364,8 +2535,65 @@ const SpectrumProviderReal: React.FC<{ children: React.ReactNode }> = memo(
         );
         const restoredState =
           previousSourceViewKey === null
-            ? resolveInitialSourceHydrationSettings(persistedSourceView)
-            : resolveSourceSwitchDisplaySettings(persistedSourceView, {});
+            ? resolveInitialSourceHydrationSettings(
+                persistedSourceView,
+                state,
+                mirrorBelowZero,
+              )
+            : resolveSourceSwitchDisplaySettings(
+                persistedSourceView,
+                {},
+                {
+                  frequencyRange: state.frequencyRange,
+                  allowNegativeFrequencies: mirrorBelowZero,
+                },
+              );
+        const previousSourceId = committedViewSourceIdRef.current;
+        const previousSource = websocketSources.find(
+          (source) => source.id === previousSourceId,
+        );
+        const automaticFallback =
+          previousSourceId !== null &&
+          previousSourceId !== selectedSourceId &&
+          selectedSource.kind?.startsWith("mock_apt") &&
+          (!previousSource ||
+            ["disconnected", "stale", "error"].includes(
+              previousSource.status ?? "",
+            ) ||
+            // The active-source event may precede the disconnected inventory.
+            // An automatic selection has no user selection intent; recognize
+            // it now, before the source view is committed with stale Mock pan.
+            (selectionIntentSourceId === null &&
+              activeSourceId === selectedSourceId));
+        if (automaticFallback && state.frequencyRange) {
+          // A fallback replaces the producer, not the user's coordinate window.
+          // Never hydrate an older Mock pan/zoom over the departing live view.
+          const span = state.frequencyRange.max - state.frequencyRange.min;
+          const center =
+            (state.frequencyRange.min + state.frequencyRange.max) / 2;
+          const allowedPan = (pan: number, zoom: number) =>
+            mirrorBelowZero ||
+            center + pan - span / (2 * Math.max(1, zoom)) >= 0
+              ? pan
+              : 0;
+          restoredState.vizZoom = state.vizZoom;
+          restoredState.vizPanOffset = allowedPan(
+            state.vizPanOffset,
+            state.vizZoom,
+          );
+          restoredState.vizZoomFloor = state.vizZoomFloor;
+          restoredState.vizZoomFloorPan = allowedPan(
+            state.vizZoomFloorPan,
+            state.vizZoomFloor,
+          );
+          Object.assign(
+            restoredState,
+            normalizePersistedSourceViewState(restoredState, {
+              frequencyRange: state.frequencyRange,
+              allowNegativeFrequencies: mirrorBelowZero,
+            }),
+          );
+        }
         skipNextSourceViewPersistRef.current = selectedSourceViewKey;
         if (Object.keys(restoredState).length > 0) {
           if (restoredState.frequencyRange) {
@@ -2377,6 +2605,7 @@ const SpectrumProviderReal: React.FC<{ children: React.ReactNode }> = memo(
           reduxDispatch(setSdrSettingsBundleAction(restoredState));
         }
         selectedSourceViewKeyRef.current = selectedSourceViewKey;
+        committedViewSourceIdRef.current = selectedSourceId;
       }
 
       if (
@@ -2395,6 +2624,15 @@ const SpectrumProviderReal: React.FC<{ children: React.ReactNode }> = memo(
       reduxDispatch,
       selectedSourceId,
       selectedSourceViewKey,
+      selectedSource,
+      selectionIntentSourceId,
+      websocketSources,
+      mirrorBelowZero,
+      state.frequencyRange,
+      state.vizZoom,
+      state.vizPanOffset,
+      state.vizZoomFloor,
+      state.vizZoomFloorPan,
       state.sourceMode,
     ]);
 
@@ -2678,9 +2916,13 @@ const SpectrumProviderReal: React.FC<{ children: React.ReactNode }> = memo(
 
     const sendFrequencyRangeCommand = useCallback(
       (range: FrequencyRange) => {
+        browserPipelineMetrics.retuneRequested(
+          selectedSourceId,
+          (range.min + range.max) / 2,
+        );
         reduxDispatch(sendFrequencyRangeThunk(range));
       },
-      [reduxDispatch],
+      [reduxDispatch, selectedSourceId],
     );
 
     const sendPauseCommand = useCallback(
@@ -2786,6 +3028,7 @@ const SpectrumProviderReal: React.FC<{ children: React.ReactNode }> = memo(
         enabled: boolean,
         device: string,
         txSettings: {
+          sourceId?: string | null;
           serialNumber: string;
           centerFrequencyHz?: number | null;
           viewCenterHz?: number | null;
@@ -2813,7 +3056,11 @@ const SpectrumProviderReal: React.FC<{ children: React.ReactNode }> = memo(
         if (!isConnected) {
           return;
         }
-        const { ifftSize, ...txSettingsWithoutIfftSize } = txSettings;
+        const {
+          ifftSize,
+          sourceId: txSourceId,
+          ...txSettingsWithoutIfftSize
+        } = txSettings;
         reduxDispatch({
           type: "websocket/sendMessage",
           payload: {
@@ -2822,6 +3069,7 @@ const SpectrumProviderReal: React.FC<{ children: React.ReactNode }> = memo(
               scope: "device",
               status: enabled ? "transmitting" : "standby",
               txDevice: device,
+              txSourceId: txSourceId ?? undefined,
               txSafetyEnabled: reduxSpectrumState.txSafetyEnabled,
               txSafetyLimit: reduxSpectrumState.txSafetyLimit,
               txSignal: reduxSpectrumState.txSignal,
@@ -2923,23 +3171,6 @@ const SpectrumProviderReal: React.FC<{ children: React.ReactNode }> = memo(
     useEffect(() => {
       persistManualVisualizerPaused(manualVisualizerPaused);
     }, [manualVisualizerPaused]);
-    // Seed the manual-pause latch from the restored persisted state so the
-    // source-activation replay below re-asserts the pause to a backend that
-    // reset its own pause state on reconnect. Also apply the pause to the
-    // local frame gate immediately so a restored pause freezes the stream from
-    // the very first frame instead of depending on a round trip to the
-    // backend (which may already report the source as paused and thus skip the
-    // replay, leaving the frame gate live while the UI shows "Resume").
-    const restoredPauseAppliedRef = useRef<string | null>(null);
-    useEffect(() => {
-      if (!manualVisualizerPaused || !selectedSourceId) return;
-      manualPausedSourceIdsRef.current.add(selectedSourceId);
-      autoPausedSourceIdsRef.current.delete(selectedSourceId);
-      if (restoredPauseAppliedRef.current !== selectedSourceId) {
-        restoredPauseAppliedRef.current = selectedSourceId;
-        wsConnection.sendPauseCommand(true, selectedSourceId);
-      }
-    }, [manualVisualizerPaused, selectedSourceId, wsConnection]);
     const previousDeviceStateRef = useRef<DeviceState | null>(null);
 
     // Track if we've already synced backend connection settings
@@ -2958,7 +3189,6 @@ const SpectrumProviderReal: React.FC<{ children: React.ReactNode }> = memo(
         autoPausedSourceIdsRef.current.clear();
         pendingRoutePauseSourceIdsRef.current.clear();
         pauseReplaySentForSourceIdRef.current = null;
-        restoredPauseAppliedRef.current = null;
       }
       wasConnectedRef.current = isConnected;
     }, [isConnected, reduxDispatch]);
@@ -2989,7 +3219,7 @@ const SpectrumProviderReal: React.FC<{ children: React.ReactNode }> = memo(
     const lastLiveSourceIdRef = useRef<string | null>(null);
 
     const syncSelectedSourcePauseState = useCallback(
-      (sourceId: string | null | undefined) => {
+      (sourceId: string | null | undefined, resumedOnSelection = false) => {
         // The client pause is authoritative: the user can stop the stream
         // locally without waiting for (or depending on) the backend. Mirror
         // the client's own intent — the manual/auto latches and the local
@@ -3000,6 +3230,7 @@ const SpectrumProviderReal: React.FC<{ children: React.ReactNode }> = memo(
             localPaused: localSourcePauseOverrides[sourceId],
             manuallyPaused: manualPausedSourceIdsRef.current.has(sourceId),
             autoPaused: autoPausedSourceIdsRef.current.has(sourceId),
+            resumedOnSelection,
           });
         if (manualVisualizerPaused === nextPaused) {
           return;
@@ -3071,7 +3302,7 @@ const SpectrumProviderReal: React.FC<{ children: React.ReactNode }> = memo(
           updateLocalSourcePauseOverride(current, selectedSourceId, false),
         );
         wsConnection.sendPauseCommand(false, selectedSourceId);
-        syncSelectedSourcePauseState(selectedSourceId);
+        syncSelectedSourcePauseState(selectedSourceId, true);
         return;
       }
 
@@ -3089,6 +3320,8 @@ const SpectrumProviderReal: React.FC<{ children: React.ReactNode }> = memo(
           updateLocalSourcePauseOverride(current, selectedSourceId, false),
         );
         wsConnection.sendPauseCommand(false, selectedSourceId);
+        syncSelectedSourcePauseState(selectedSourceId, true);
+        return;
       }
 
       syncSelectedSourcePauseState(selectedSourceId);
@@ -3558,6 +3791,8 @@ const SpectrumProviderReal: React.FC<{ children: React.ReactNode }> = memo(
       const rangeViewSampleRateHz = resolveMockTxTransmitViewSampleRateHz({
         isMockTx: isMockTxControlSource,
         viewerSampleRateHz: reduxSpectrumState.txViewerSampleRateHz,
+        txBandwidthHz: reduxSpectrumState.txSampleRateHz,
+        maxSampleRateHz: controlSource?.sdr?.max_sample_rate,
         fallbackSampleRateHz:
           range &&
           Number.isFinite(range.min) &&
@@ -3610,6 +3845,7 @@ const SpectrumProviderReal: React.FC<{ children: React.ReactNode }> = memo(
         lastSentTxSettingsRef.current = settingsStr;
         txSettingsLastSentTimeRef.current = Date.now();
         sendTransmitStatusCommand(true, controlSourceId, {
+          sourceId: controlSourceId,
           serialNumber: controlSource?.serial_number ?? controlSourceId,
           ...freshSettings,
         });
@@ -3890,15 +4126,23 @@ const SpectrumProviderReal: React.FC<{ children: React.ReactNode }> = memo(
 
         const rangeSpan = range.max - range.min;
         const boundsSpan = bounds.max - bounds.min;
-        const rtlClampedRange = clampRtlSdrFrequencyRangeToHardwareWindow({
-          range,
-          channelBounds: bounds,
-          hardwareSampleRateHz: sampleRateHzEffective,
+        const isRtlSdr = isRtlSdrDevice({
           deviceKind: deviceProfile?.kind,
           backend,
           deviceName,
           isRtlSdr: deviceProfile?.is_rtl_sdr,
         });
+        // RTL-SDR has a fixed hardware window. Other sources can widen their
+        // acquisition for Whole Channel before backend telemetry acknowledges
+        // it. Clamping those requests to the previous frame's rate makes this
+        // effect fight the rate control indefinitely.
+        const rtlClampedRange = isRtlSdr
+          ? clampFrequencyRangeToHardwareWindow({
+              range,
+              channelBounds: bounds,
+              hardwareSampleRateHz: sampleRateHzEffective,
+            })
+          : range;
         if (
           rtlClampedRange.min !== range.min ||
           rtlClampedRange.max !== range.max
@@ -3929,6 +4173,9 @@ const SpectrumProviderReal: React.FC<{ children: React.ReactNode }> = memo(
     );
 
     const lastSentFrequencyRangeRef = useRef<FrequencyRange | null>(null);
+    const checkedClippedFrequencyRangeRepairSourceIdsRef = useRef<Set<string>>(
+      new Set(),
+    );
     const previousFrequencyRangeSyncSourceIdRef = useRef<string | null>(null);
     const lastHandledDeviceFrequencyRangeRevisionRef = useRef(0);
 
@@ -3981,17 +4228,22 @@ const SpectrumProviderReal: React.FC<{ children: React.ReactNode }> = memo(
       wsConnection.sendFrequencyRange,
     ]);
 
-    // Initialize frequencyRange if either it is null or unset
-    // based on the first available frame (usually area 'A')
-    // and the current sample rate. This is placed after variable
-    // declarations to satisfy closure requirements.
+    // Initialize missing ranges and migrate the exact persisted range emitted
+    // by the old channel-edge clamp. Do this once per source so later user
+    // tuning to a channel boundary remains untouched.
     useEffect(() => {
-      if (mergedState.frequencyRange) return;
       if (!isConnected) return;
       if (
         !activeSourceId ||
         selectedSourceId !== activeSourceId ||
         isMockTxSource({ id: activeSourceId, kind: activeSource?.kind })
+      ) {
+        return;
+      }
+      if (
+        checkedClippedFrequencyRangeRepairSourceIdsRef.current.has(
+          activeSourceId,
+        )
       ) {
         return;
       }
@@ -4008,17 +4260,57 @@ const SpectrumProviderReal: React.FC<{ children: React.ReactNode }> = memo(
         sourceChannels[0];
       if (!primaryFrame) return;
 
-      const min = primaryFrame.min_hz;
       const initialSampleRateHz = sampleRateHzEffective ?? sampleRateHz;
-      const max = initialSampleRateHz
-        ? Math.max(
-            min,
-            Math.min(primaryFrame.max_hz, min + initialSampleRateHz),
-          )
-        : primaryFrame.max_hz;
-      const nextRange = clampLiveFrequencyRange({ min, max });
+      const centerFrequencyHz =
+        selectedSourceDerived.sdrSettings?.center_frequency ??
+        selectedSource?.sdr.settings.center_frequency ??
+        activeSource?.sdr.settings.center_frequency;
+      if (
+        typeof initialSampleRateHz !== "number" ||
+        !Number.isFinite(initialSampleRateHz) ||
+        initialSampleRateHz <= 0 ||
+        typeof centerFrequencyHz !== "number" ||
+        !Number.isFinite(centerFrequencyHz)
+      ) {
+        return;
+      }
+
+      checkedClippedFrequencyRangeRepairSourceIdsRef.current.add(
+        activeSourceId,
+      );
+      const frameRange = {
+        min: primaryFrame.min_hz,
+        max: primaryFrame.max_hz,
+      };
+      const currentRange = mergedState.frequencyRange;
+      const isPersistedClippedRange =
+        currentRange !== null &&
+        shouldRepairClippedLiveFrequencyRange({
+          currentRange,
+          frameRange,
+          sampleRateHz: initialSampleRateHz,
+        });
+      if (currentRange && !isPersistedClippedRange) return;
+
+      const initialRange = resolveInitialLiveFrequencyRange({
+        frameRange,
+        sampleRateHz: initialSampleRateHz,
+        centerFrequencyHz,
+        hardwareBounds:
+          selectedSource?.capabilities?.frequency_range ??
+          activeSource?.capabilities?.frequency_range ??
+          hardwareSpectrumBounds,
+      });
+      const nextRange = clampLiveFrequencyRange(initialRange);
 
       const range = nextRange;
+      if (
+        currentRange &&
+        currentRange.min === range.min &&
+        currentRange.max === range.max
+      ) {
+        return;
+      }
       if (
         lastSentFrequencyRangeRef.current?.min === range.min &&
         lastSentFrequencyRangeRef.current?.max === range.max
@@ -4035,10 +4327,17 @@ const SpectrumProviderReal: React.FC<{ children: React.ReactNode }> = memo(
       effectiveFrames,
       websocketChannels,
       isConnected,
+      deviceState,
       activeSourceId,
       activeSource?.kind,
+      activeSource?.sdr.settings.center_frequency,
+      activeSource?.capabilities?.frequency_range,
+      selectedSource?.sdr.settings.center_frequency,
+      selectedSource?.capabilities?.frequency_range,
+      selectedSourceDerived.sdrSettings?.center_frequency,
       selectedSourceId,
       deviceState,
+      hardwareSpectrumBounds,
       wsConnection.sendFrequencyRange,
       reduxDispatch,
       clampLiveFrequencyRange,

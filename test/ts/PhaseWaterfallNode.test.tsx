@@ -10,6 +10,7 @@ import websocketSlice from "@n-apt/redux/slices/websocketSlice";
 import { buildAppTheme } from "@n-apt/ui/Theme";
 import { THEME_TOKENS } from "@n-apt/consts";
 import { createTestStore } from "./testUtils";
+import { WATERFALL_SOURCE_FFT_SIZE } from "@n-apt/demodulation/react-flow/nodes/waterfallLayout";
 import {
   makeLiveFrame,
   resetLiveFrames,
@@ -128,7 +129,7 @@ describe("PhaseWaterfallNode", () => {
 
     expect(screen.getByText("SDR Device")).toBeInTheDocument();
     expect(screen.getByText("FFT SIZE:").parentElement).toHaveTextContent(
-      `${FFT_SIZE}`,
+      `${WATERFALL_SOURCE_FFT_SIZE}`,
     );
   });
 
@@ -203,7 +204,7 @@ describe("PhaseWaterfallNode", () => {
       received.push(waveform),
     );
 
-    expect(feed.getCurrent()).toBeNull();
+    expect(feed.getCurrent()).toBe(received[0]);
 
     act(() => {
       fireFrames();
@@ -259,12 +260,16 @@ describe("PhaseWaterfallNode", () => {
   });
 
   it("falls back to the store range, then to a safe default", () => {
-    renderNode({}, { frequencyRange: { min: 88_000_000, max: 108_000_000 } });
+    const firstRender = renderNode(
+      {},
+      { frequencyRange: { min: 88_000_000, max: 108_000_000 } },
+    );
     expect(latestProps().frequencyRange).toEqual({
       min: 88_000_000,
       max: 108_000_000,
     });
 
+    firstRender.unmount();
     mockFifoProps.length = 0;
     renderNode({ frequencyRange: null }, { frequencyRange: null });
     expect(latestProps().frequencyRange).toEqual({ min: 0, max: 1 });

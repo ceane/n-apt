@@ -7,6 +7,7 @@ use anyhow::Result;
 use log::{info, warn};
 use rustfft::num_complex::Complex;
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::server::types::ChannelSpec;
@@ -562,8 +563,36 @@ impl SdrProcessor {
     self.device.transmit_iq(samples)
   }
 
+  pub fn transmit_iq_shared(
+    &mut self,
+    samples: Option<Arc<Vec<u8>>>,
+  ) -> Result<()> {
+    self.device.transmit_iq_shared(samples)
+  }
+
   pub fn update_transmit_iq(&mut self, samples: &[u8]) -> Result<()> {
     self.device.update_transmit_iq(samples)
+  }
+
+  pub fn update_transmit_iq_shared(
+    &mut self,
+    samples: Arc<Vec<u8>>,
+  ) -> Result<()> {
+    self.device.update_transmit_iq_shared(samples)
+  }
+
+  pub fn tx_underrun_guard_status(
+    &self,
+  ) -> Option<crate::sdr::TxUnderrunGuardStatus> {
+    self.device.tx_underrun_guard_status()
+  }
+
+  pub fn poll_transmit_health(&mut self) -> Option<crate::sdr::TxStreamHealth> {
+    self.device.poll_transmit_health()
+  }
+
+  pub fn recover_transmit(&mut self) -> Result<bool> {
+    self.device.recover_transmit()
   }
 
   pub fn set_sample_rate(&mut self, rate: u32) -> Result<()> {
@@ -775,6 +804,9 @@ impl SdrProcessor {
   }
 
   /// Swap devices while honoring a frontend-selected Whole Channel rate.
+  ///
+  /// Without an explicit rate, retain a configured incoming device's rate.
+  /// A new device below the receive floor falls back to the outgoing rate.
   pub fn swap_device_keep_warm_with_sample_rate(
     &mut self,
     mut device: Box<dyn SdrDevice>,
@@ -790,6 +822,10 @@ impl SdrProcessor {
     // The bounded retry lets the old async reader finish before settings or a
     // new reader touch the same USB handle.
     stop_warm_device(device.as_mut())?;
+    // Keep the incoming device's configured rate when it has one. Otherwise
+    // carry over the live rate instead of resetting to the YAML default.
+    let live_sample_rate = self.device.get_sample_rate();
+    let incoming_sample_rate = device.get_sample_rate();
     let previous_device = std::mem::replace(&mut self.device, device);
     self.device_generation += 1;
     self.detached = false;
@@ -808,16 +844,27 @@ impl SdrProcessor {
 
     // Push current config to the new hardware
     let settings = crate::server::utils::load_sdr_settings();
+    let receive_floor = settings.min_receive_sample_rate.unwrap_or(3_200_000);
+    let fallback_sample_rate = if incoming_sample_rate >= receive_floor {
+      incoming_sample_rate
+    } else if live_sample_rate > 0 {
+      live_sample_rate
+    } else {
+      settings.sample_rate
+    };
     let swap_result = (|| -> Result<()> {
       self.apply_settings(crate::server::types::SdrProcessorSettings {
         sample_rate: Some(
-          requested_sample_rate.unwrap_or(settings.sample_rate),
+          requested_sample_rate.unwrap_or(fallback_sample_rate),
         ),
         gain: Some(settings.gain.tuner_gain),
         ppm: Some(settings.ppm.round().clamp(-200.0, 200.0) as i32),
         app_ppm: Some(
-          settings.app_ppm.unwrap_or(settings.ppm).round().clamp(-200.0, 200.0)
-            as i32,
+          settings
+            .app_ppm
+            .unwrap_or(settings.ppm)
+            .round()
+            .clamp(-200.0, 200.0) as i32,
         ),
         use_app_ppm_correction: Some(settings.use_app_ppm_correction),
         tuner_agc: Some(settings.gain.tuner_agc),
@@ -1133,7 +1180,16 @@ impl SdrProcessor {
     &mut self,
     force_noise: bool,
   ) -> Result<Vec<f32>> {
-    self.read_and_process_frame_with_noise_and_iq_size(force_noise, None)
+    self.read_and_process_frame_with_noise_and_iq_size(force_noise, None, true)
+  }
+
+  /// Acquire display IQ without computing a spectrum the browser will replace.
+  /// Capture still computes and retains its own spectrum and metadata.
+  pub fn read_iq_frame_with_noise(
+    &mut self,
+    force_noise: bool,
+  ) -> Result<Vec<f32>> {
+    self.read_and_process_frame_with_noise_and_iq_size(force_noise, None, false)
   }
 
   /// Read and process one live frame, optionally reading a larger raw IQ block
@@ -1143,6 +1199,7 @@ impl SdrProcessor {
     &mut self,
     force_noise: bool,
     requested_iq_samples: Option<usize>,
+    compute_spectrum: bool,
   ) -> Result<Vec<f32>> {
     // A detached device has no samples to give. This must precede the noise
     // fallbacks below: those return synthesized frames, which would splatter
@@ -1223,12 +1280,18 @@ impl SdrProcessor {
         let &(min_freq, _max_freq) = &self.capture_fragments[expected_segment];
 
         let new_center_freq = ((min_freq) + (sample_rate as f64 / 2.0)) as u32;
-        if let Err(e) = self.set_center_frequency(new_center_freq) {
-          warn!("Failed to hop capture frequency: {}", e);
+        let mut retuned = false;
+        if new_center_freq != self.get_center_frequency() {
+          match self.set_center_frequency(new_center_freq) {
+            Ok(()) => retuned = true,
+            Err(e) => warn!("Failed to hop capture frequency: {}", e),
+          }
         }
         self.capture_last_hop = Some(Instant::now());
-        self.frame.post_retune_discard_frames =
-          self.post_retune_discard_frame_count();
+        if retuned {
+          self.frame.post_retune_discard_frames =
+            self.post_retune_discard_frame_count();
+        }
       }
     }
 
@@ -1240,7 +1303,13 @@ impl SdrProcessor {
     } else {
       requested_iq_samples.unwrap_or(fft_size).max(fft_size)
     };
-    let mut samples = self.device.read_samples(read_size)?;
+    let mut samples = {
+      let _read_span = crate::performance::ProfilingSpan::start(
+        crate::performance::pipeline_metrics(),
+        crate::performance::Stage::DeviceRead,
+      );
+      self.device.read_samples(read_size)?
+    };
 
     if samples.data.is_empty() {
       return Ok(self.publish_held_live_spectrum(fft_size));
@@ -1249,7 +1318,13 @@ impl SdrProcessor {
     while self.frame.post_retune_discard_frames > 0 {
       self.frame.post_retune_discard_frames -= 1;
 
-      let next_samples = self.device.read_samples(read_size)?;
+      let next_samples = {
+        let _read_span = crate::performance::ProfilingSpan::start(
+          crate::performance::pipeline_metrics(),
+          crate::performance::Stage::DeviceRead,
+        );
+        self.device.read_samples(read_size)?
+      };
       if next_samples.data.is_empty() {
         return Ok(self.publish_held_live_spectrum(fft_size));
       }
@@ -1266,11 +1341,28 @@ impl SdrProcessor {
       spectrum_ppm_correction: None,
     };
 
+    if !compute_spectrum && !self.capture_active {
+      let previous = std::mem::replace(
+        &mut self.frame.last_frame_raw_iq,
+        display_samples.data,
+      );
+      self.device.recycle_read_buffer(previous);
+      self.frame.last_stable_center_frequency = self.get_center_frequency();
+      self.frame.published_held_spectrum = false;
+      return Ok(Vec::new());
+    }
+
     // Process the samples through FFT, keeping the hot live path allocation-free.
-    self.fft_processor.process_samples_power(
-      &display_samples,
-      &mut self.frame.spectrum_buffer,
-    )?;
+    {
+      let _fft_span = crate::performance::ProfilingSpan::start(
+        crate::performance::pipeline_metrics(),
+        crate::performance::Stage::FftDsp,
+      );
+      self.fft_processor.process_samples_power(
+        &display_samples,
+        &mut self.frame.spectrum_buffer,
+      )?;
+    }
     let capture_signature = self
       .capture_active
       .then(|| self.capture_options_snapshot());
@@ -1419,7 +1511,10 @@ impl SdrProcessor {
       self.frame.published_held_spectrum = true;
       return held;
     }
-    self.frame.published_held_spectrum = false;
+    // IQ-only acquisition deliberately has no CPU spectrum to cache. Its last
+    // IQ block still owns the old tune axis during a reader gap.
+    self.frame.published_held_spectrum =
+      !self.frame.last_frame_raw_iq.is_empty();
     vec![-120.0; fft_size]
   }
 
@@ -1540,7 +1635,9 @@ impl SdrProcessor {
     // FFT window
     if let Some(ref window_name) = fft_window {
       let window_type = match window_name.to_lowercase().as_str() {
-        "rectangular" | "none" => crate::signal_port::fft::WindowType::Rectangular,
+        "rectangular" | "none" => {
+          crate::signal_port::fft::WindowType::Rectangular
+        }
         "hanning" | "hann" => crate::signal_port::fft::WindowType::Hanning,
         "hamming" => crate::signal_port::fft::WindowType::Hamming,
         "blackman" => crate::signal_port::fft::WindowType::Blackman,
@@ -2345,8 +2442,10 @@ impl SdrProcessor {
       .unwrap_or_else(|| "unknown".to_string());
 
     if let Some(pre_freq) = self.capture_pre_center_freq.take() {
-      if let Err(e) = self.set_center_frequency(pre_freq) {
-        warn!("Failed to restore pre-capture center frequency: {}", e);
+      if pre_freq != self.get_center_frequency() {
+        if let Err(e) = self.set_center_frequency(pre_freq) {
+          warn!("Failed to restore pre-capture center frequency: {}", e);
+        }
       }
     }
 
@@ -2474,15 +2573,13 @@ impl SdrProcessor {
       })),
     })
   }
-
-
 }
 
 #[cfg(test)]
 mod hackrf_settings_tests {
   use super::*;
-  use crate::signal_port::fft::types::RawSamples;
   use crate::server::types::SdrProcessorSettings;
+  use crate::signal_port::fft::types::RawSamples;
   use std::sync::{Arc, Mutex};
 
   #[test]
@@ -2519,9 +2616,35 @@ mod hackrf_settings_tests {
     assert_eq!(patch["fft_window"], "Blackman");
     assert_eq!(patch["gain"], 15.0);
     assert_eq!(patch["ppm"], 2);
+    assert_eq!(patch["app_ppm"], 2);
     assert_eq!(patch["frame_rate_hz"], 10);
-    assert_eq!(patch.len(), 7);
+    assert_eq!(patch.len(), 8);
     assert!(changed_capture_options_patch(&after, &after).is_empty());
+  }
+
+  #[test]
+  fn iq_only_acquisition_skips_spectrum_work() {
+    let mut processor = SdrProcessor::new_mock_apt().expect("mock processor");
+    processor.frame.spectrum_buffer.fill(42.0);
+    processor.read_iq_frame_with_noise(false).expect("IQ frame");
+    assert!(!processor.frame.last_frame_raw_iq.is_empty());
+    assert!(processor
+      .frame
+      .spectrum_buffer
+      .iter()
+      .all(|value| *value == 42.0));
+    assert!(processor.frame.avg_spectrum.is_none());
+    let original_center = processor.displayed_center_frequency();
+    processor.frame.retune_cooldown_until =
+      Some(std::time::Instant::now() + std::time::Duration::from_secs(1));
+    processor
+      .read_iq_frame_with_noise(false)
+      .expect("held IQ frame");
+    assert!(processor.frame.published_held_spectrum);
+    assert_eq!(processor.displayed_center_frequency(), original_center);
+    processor.frame.retune_cooldown_until = None;
+    processor.read_and_process_frame().expect("spectrum frame");
+    assert!(processor.frame.avg_spectrum.is_some());
   }
 
   #[test]
@@ -2575,7 +2698,10 @@ mod hackrf_settings_tests {
       .expect("start capture");
     processor.capture_source_id = Some("mock-apt".into());
     processor.reset_capture_options_baseline();
-    processor.read_and_process_frame().expect("initial frame");
+    processor
+      .read_iq_frame_with_noise(false)
+      .expect("initial frame");
+    assert!(!processor.capture_channels[0].spectrum_data.is_empty());
     let first_frame_bytes = processor.capture_channels[0].iq_data.len();
 
     processor
@@ -2589,7 +2715,9 @@ mod hackrf_settings_tests {
         ..Default::default()
       })
       .expect("apply dynamic settings");
-    processor.read_and_process_frame().expect("frame after settings");
+    processor
+      .read_iq_frame_with_noise(false)
+      .expect("frame after settings");
 
     let update = processor
       .capture_frame_updates
@@ -2683,7 +2811,10 @@ mod hackrf_settings_tests {
     let frame_marker = processor
       .capture_frame_updates
       .iter()
-      .find(|update| update.kind.as_deref() == Some("Frame") && update.sample_offset == interrupted_at)
+      .find(|update| {
+        update.kind.as_deref() == Some("Frame")
+          && update.sample_offset == interrupted_at
+      })
       .expect("per-frame timestamp marker");
     assert_eq!(frame_marker.sample_offset, interrupted_at);
     assert_eq!(frame_marker.timestamp_us, interruption.timestamp_us);
@@ -3229,6 +3360,54 @@ mod hackrf_settings_tests {
       .lock()
       .unwrap()
       .contains(&"sample_rate:3200000".to_string()));
+  }
+
+  #[test]
+  fn warm_swap_preserves_the_live_rate_when_none_is_requested() {
+    let first = RecordingDevice {
+      sample_rate: 4_372_000,
+      max_sample_rate: 20_000_000,
+      ..Default::default()
+    };
+    let mut processor =
+      SdrProcessor::with_device(Box::new(first)).expect("processor");
+    // `with_device` starts from the configured default; move the live device
+    // to a frontend-selected Whole Channel rate first.
+    processor.set_sample_rate(4_372_000).expect("live rate");
+    let replacement = RecordingDevice {
+      sample_rate: 2_000_000,
+      max_sample_rate: 20_000_000,
+      ..Default::default()
+    };
+    let replacement_calls = replacement.calls.clone();
+
+    processor
+      .swap_device_keep_warm(Box::new(replacement))
+      .expect("warm swap");
+
+    assert!(replacement_calls
+      .lock()
+      .unwrap()
+      .contains(&"sample_rate:4372000".to_string()));
+  }
+
+  #[test]
+  fn warm_swap_restores_the_incoming_devices_sample_rate() {
+    let mut processor =
+      SdrProcessor::with_device(Box::new(RecordingDevice::default()))
+        .expect("processor");
+    processor.set_sample_rate(3_200_000).expect("RTL rate");
+    let replacement = RecordingDevice {
+      sample_rate: 18_250_000,
+      max_sample_rate: 20_000_000,
+      ..Default::default()
+    };
+
+    processor
+      .swap_device_keep_warm(Box::new(replacement))
+      .expect("warm swap");
+
+    assert_eq!(processor.get_sample_rate(), 18_250_000);
   }
 
   #[test]

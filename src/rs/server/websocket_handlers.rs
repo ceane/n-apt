@@ -122,6 +122,47 @@ fn is_mock_tx_device_label(device: &str) -> bool {
     || normalized == "mock tx sdr"
 }
 
+fn resolve_hackrf_tx_target(
+  shared: &SharedState,
+  requested_source_id: Option<&str>,
+  device_label: &str,
+) -> Option<(String, String)> {
+  let snapshot = build_source_info_snapshot(shared);
+  let sources = snapshot["sources"].as_array()?;
+  let matches_tx_target = |source: &&serde_json::Value| {
+    source["kind"].as_str() == Some("hackrf_one")
+      && matches!(source["capability"].as_str(), Some("tx" | "tx_rx"))
+  };
+
+  let selected = if let Some(source_id) = requested_source_id {
+    sources
+      .iter()
+      .filter(matches_tx_target)
+      .find(|source| source["id"].as_str() == Some(source_id))
+  } else {
+    let normalized_label = device_label.trim().to_ascii_lowercase();
+    let mut matches =
+      sources.iter().filter(matches_tx_target).filter(|source| {
+        source["name"].as_str().is_some_and(|name| {
+          name.trim().to_ascii_lowercase() == normalized_label
+        })
+      });
+    let first = matches.next()?;
+    if matches.next().is_some() {
+      return None;
+    }
+    Some(first)
+  }?;
+
+  Some((
+    selected["id"].as_str()?.to_string(),
+    selected["serial_number"]
+      .as_str()
+      .unwrap_or_default()
+      .to_string(),
+  ))
+}
+
 fn normalize_mock_tx_monitor_sample_rate(sample_rate_hz: u32) -> u32 {
   sample_rate_hz.max(MOCK_TX_MIN_MONITOR_SAMPLE_RATE_HZ)
 }
@@ -392,6 +433,7 @@ pub(crate) fn build_tx_monitor_frame_from_iq(
     sample_rate: Some(sample_rate),
     power_scale: Some(PowerScale::DBm),
     iq_data,
+    is_tx_monitor: true,
     is_tx_preview: is_tx_preview.then_some(true),
   }
 }
@@ -891,22 +933,16 @@ fn stream_control_scopes(mode: StreamMode) -> serde_json::Value {
 }
 
 fn stream_source_capabilities(
-  shared: &SharedState,
-  source_id: &str,
-) -> Option<SourceStreamCapabilities> {
-  let snapshot = build_source_info_snapshot(shared);
-  let source = snapshot["sources"]
-    .as_array()?
-    .iter()
-    .find(|source| source["id"].as_str() == Some(source_id))?;
+  source: &serde_json::Value,
+) -> SourceStreamCapabilities {
   let capability = source["capability"].as_str().unwrap_or("rx");
   let duplex_mode = source["duplex_mode"].as_str().unwrap_or("");
-  Some(SourceStreamCapabilities {
+  SourceStreamCapabilities {
     can_receive: matches!(capability, "rx" | "tx_rx" | "mock"),
     can_transmit: matches!(capability, "tx" | "tx_rx"),
     full_duplex: duplex_mode.eq_ignore_ascii_case("full_duplex")
       || duplex_mode.eq_ignore_ascii_case("full-duplex"),
-  })
+  }
 }
 
 #[cfg(test)]
@@ -1248,7 +1284,10 @@ async fn handle_stream_connection(
               let _ = sender.send(Message::Text(error.to_string().into())).await;
               continue;
             }
-            let Some(capabilities) = stream_source_capabilities(&shared, &stream.source_id) else {
+            let source_snapshot = build_source_info_snapshot(&shared);
+            let Some(source) = source_snapshot["sources"].as_array().and_then(|sources| {
+              sources.iter().find(|source| source["id"].as_str() == Some(stream.source_id.as_str()))
+            }) else {
               let error = stream_error_json(&subscription_id, &stream, "capability", "unknown source");
               let _ = sender.send(Message::Text(error.to_string().into())).await;
               continue;
@@ -1258,8 +1297,10 @@ async fn handle_stream_connection(
               let _ = sender.send(Message::Text(error.to_string().into())).await;
               continue;
             }
+            let source_is_active =
+              source_snapshot["active_source"].as_str() == Some(stream.source_id.as_str());
             let effective_subscribe_options =
-              if active_source_id(&shared) == stream.source_id {
+              if source_is_active {
                 resolve_authoritative_subscribe_options(
                   &shared,
                   &stream.source_id,
@@ -1271,18 +1312,9 @@ async fn handle_stream_connection(
                 // source to the wrong hardware settings.
                 options
               };
+            let capabilities = stream_source_capabilities(source);
             manager.register_source(stream.source_id.clone(), capabilities);
-            let source_snapshot = build_source_info_snapshot(&shared);
-            let source_status = source_snapshot["sources"]
-              .as_array()
-              .and_then(|sources| {
-                sources
-                  .iter()
-                  .find(|source| source["id"].as_str() == Some(stream.source_id.as_str()))
-              })
-              .and_then(|source| source["status"].as_str())
-              .unwrap_or("disconnected");
-            let source_is_active = active_source_id(&shared) == stream.source_id;
+            let source_status = source["status"].as_str().unwrap_or("disconnected");
             let logical_mock_tx = stream.source_id == MOCK_TX_SOURCE_ID;
             let stream_state = match source_status {
               "connected" | "receiving" | "streaming" | "transmitting"
@@ -1357,8 +1389,17 @@ async fn handle_stream_connection(
             }
             let mut stream_state = stream_state;
             if !source_is_active && stream.mode == StreamMode::Rx {
+              source_runtime_manager.wait_if_stopping(&stream).await;
               let runtime_result = if source_runtime_manager.is_running(&stream) {
-                Ok(())
+                // The runtime can outlive the last subscriber. A newly
+                // created stream blocks frames until its options are confirmed,
+                // even if the processor already has those exact settings.
+                match manager.options(&stream) {
+                  Some(StreamOptions::Rx(options)) => source_runtime_manager
+                    .update_rx_options(&stream, options)
+                    .map_err(|error| error.to_string()),
+                  _ => Err("missing RX stream options".to_string()),
+                }
               } else {
                 let shared_for_open = shared.clone();
                 let source_id = stream.source_id.clone();
@@ -1649,13 +1690,11 @@ async fn handle_stream_connection(
             // Wake the acquisition worker even when every managed subscriber
             // is paused. The worker consumes the token for one fresh frame;
             // delivery remains scoped to the requesting subscriber.
-            if stream.mode == super::stream_manager::StreamMode::Tx
-              && stream.source_id != "mock-tx"
-            {
-              // Tx standby has no acquisition worker of its own. Let the
-              // TxWorker consume the same source-owned request so a managed
+            if stream.mode == super::stream_manager::StreamMode::Tx {
+              // Tx standby has no continuous producer of its own. Let the
+              // TxWorker consume every source-owned request so a managed
               // stream receives exactly one preview through the Tx frame bus.
-              shared.mark_paused_frame_requested(&stream.source_id);
+              shared.mark_managed_tx_preview_requested(&stream.source_id);
             }
             let _ = cmd_tx.send(super::types::SdrCommand::RequestNextFrame);
           }
@@ -1842,11 +1881,10 @@ pub enum IqFrameStatus {
 fn resolve_iq_frame_status(
   spectrum_data: &SpectrumData,
   is_paused: bool,
-  is_tx_monitor: bool,
 ) -> IqFrameStatus {
   if spectrum_data.is_tx_preview == Some(true) {
     IqFrameStatus::Standby
-  } else if is_tx_monitor {
+  } else if spectrum_data.is_tx_monitor {
     IqFrameStatus::Transmitting
   } else if is_paused {
     IqFrameStatus::Paused
@@ -2196,9 +2234,8 @@ pub(crate) async fn handle_source_iq_connection(
               )
             };
             let allow_next_paused_frame = paused_request.is_some();
-            let is_tx_monitor =
-              is_tx_monitor_source_id(&source_id)
-                && crate::safety::TX_TRANSMITTING.load(Ordering::Relaxed);
+            let is_tx_monitor = spectrum_data.is_tx_monitor
+              && spectrum_data.is_tx_preview != Some(true);
             if !should_send_source_iq_frame(
               &source_id,
               is_paused,
@@ -2214,7 +2251,6 @@ pub(crate) async fn handle_source_iq_connection(
               resolve_iq_frame_status(
                 &spectrum_data,
                 is_paused,
-                is_tx_monitor,
               ),
             ).await.is_err() {
               break;
@@ -2531,12 +2567,58 @@ fn handle_message_for_session(
         .clone()
         .unwrap_or_else(|| shared.device_info.lock().unwrap().clone());
       let is_mock_tx_device = is_mock_tx_device_label(&device);
+      let mut tx_source_id = message.tx_source_id.clone();
       info!(
         "Received status message: status={:?}, enabled={}, device={}",
         status, enabled, device
       );
       let serial_number = if is_mock_tx_device {
         MOCK_TX_SOURCE_ID.to_string()
+      } else if enabled {
+        let Some((target_source_id, target_serial)) = resolve_hackrf_tx_target(
+          shared,
+          message.tx_source_id.as_deref(),
+          &device,
+        ) else {
+          warn!(
+            "Rejecting TX start: no unambiguous HackRF target for {device}"
+          );
+          let payload = serde_json::json!({
+            "type": "error",
+            "source_id": message.tx_source_id.as_deref().unwrap_or(&device),
+            "code": "tx_source_unavailable",
+            "message": "The requested HackRF transmit source is unavailable.",
+          });
+          let _ = broadcast_tx.send(payload.to_string());
+          return;
+        };
+        tx_source_id = Some(target_source_id.clone());
+        if active_source_id(shared) != target_source_id
+          && shared.pending_source_switch().as_deref()
+            != Some(target_source_id.as_str())
+        {
+          shared.request_source_switch(&target_source_id);
+          if let Err(error) =
+            cmd_tx.send(super::types::SdrCommand::SetActiveSource {
+              source_id: target_source_id.clone(),
+              sample_rate: None,
+            })
+          {
+            shared.clear_pending_source_switch(&target_source_id);
+            warn!(
+              "Unable to activate HackRF TX source {target_source_id}: {error}"
+            );
+            let payload = serde_json::json!({
+              "type": "error",
+              "source_id": target_source_id,
+              "code": "tx_source_switch_failed",
+              "message": "Unable to activate the requested HackRF transmit source.",
+            });
+            let _ = broadcast_tx.send(payload.to_string());
+            return;
+          }
+        }
+        target_serial
       } else {
         shared.device_serial.lock().unwrap().clone()
       };
@@ -2758,6 +2840,7 @@ fn handle_message_for_session(
       let _ = cmd_tx.send(super::types::SdrCommand::SetTransmitStatus {
         enabled,
         device: device.clone(),
+        tx_source_id,
         serial_number: serial_number.clone(),
         tx_signal: Some(tx_signal),
         center_frequency_hz: Some(tx_center_frequency_hz),
@@ -2959,6 +3042,9 @@ fn handle_message_for_session(
           .acquisition_mode
           .clone()
           .unwrap_or_else(|| "whole_sample".to_string()),
+        preserve_current_center: message
+          .preserve_current_center
+          .unwrap_or(false),
         encrypted: message.encrypted.unwrap_or(true),
         fido_vault: message.fido_vault.unwrap_or(false),
         session_token: session_token
@@ -3463,6 +3549,7 @@ mod tests {
       "durationS": 1.0,
       "fileType": ".iq",
       "acquisitionMode": "whole_sample",
+      "preserveCurrentCenter": true,
       "encrypted": false,
       "sampleRateHz": 3_200_000.0,
       "fftSize": 65_536,
@@ -3482,6 +3569,7 @@ mod tests {
     assert!(debug.contains("sample_rate: Some(3200000)"), "{debug}");
     assert!(debug.contains("frame_rate: Some(48)"), "{debug}");
     assert!(debug.contains("fft_window: \"hanning\""), "{debug}");
+    assert!(debug.contains("preserve_current_center: true"), "{debug}");
   }
 
   #[test]
@@ -4626,6 +4714,7 @@ mod tests {
       sample_rate: Some(2_400_000),
       power_scale: None,
       iq_data: vec![128, 129, 127, 126],
+      is_tx_monitor: false,
       is_tx_preview: Some(true),
     };
 
@@ -4759,6 +4848,7 @@ mod tests {
         sample_rate: Some(3_200_000),
         power_scale: None,
         iq_data: vec![128, 128],
+        is_tx_monitor: false,
         is_tx_preview: None,
       })
     };

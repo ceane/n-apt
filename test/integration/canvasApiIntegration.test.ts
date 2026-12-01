@@ -2,6 +2,34 @@
 import { act, renderHook } from "@testing-library/react";
 import { useDrawWebGPUFIFOWaterfall } from "@n-apt/spectrum/hooks/useDrawWebGPUFIFOWaterfall";
 
+type DrawOptions = Parameters<
+  ReturnType<typeof useDrawWebGPUFIFOWaterfall>["drawWebGPUFIFOWaterfall"]
+>[0];
+type DrawWaterfall = ReturnType<
+  typeof useDrawWebGPUFIFOWaterfall
+>["drawWebGPUFIFOWaterfall"];
+
+const drawAfterWebGPUReady = async (
+  draw: DrawWaterfall,
+  options: DrawOptions,
+): Promise<boolean> => {
+  let resolveReady!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    resolveReady = resolve;
+  });
+
+  await act(async () => {
+    draw({ ...options, onReady: resolveReady });
+    await ready;
+  });
+
+  let rendered = false;
+  act(() => {
+    rendered = draw(options);
+  });
+  return rendered;
+};
+
 describe("canvas API integration", () => {
   it("tracks WebGL draw calls", () => {
     const canvas = document.createElement("canvas");
@@ -36,8 +64,9 @@ describe("canvas API integration", () => {
 
     const { result } = renderHook(() => useDrawWebGPUFIFOWaterfall());
 
-    await act(async () => {
-      const success = await result.current.drawWebGPUFIFOWaterfall({
+    const success = await drawAfterWebGPUReady(
+      result.current.drawWebGPUFIFOWaterfall,
+      {
         canvas,
         device: device as unknown as GPUDevice,
         format: navigator.gpu.getPreferredCanvasFormat(),
@@ -48,14 +77,13 @@ describe("canvas API integration", () => {
           [0, 0, 0],
           [255, 255, 255],
         ],
-      });
-
-      expect(success).toBe(true);
-    });
+      },
+    );
+    expect(success).toBe(true);
 
     global.expectCanvasContext("webgpu");
     global.expectWebGPUCall("configure");
-    global.expectWebGPUCall("createRenderPipeline");
+    global.expectWebGPUCall("createRenderPipelineAsync");
     global.expectWebGPUCall("writeTexture");
     global.expectWebGPUCall("draw");
     global.expectWebGPUCall("submit");
@@ -72,23 +100,21 @@ describe("canvas API integration", () => {
     const { result } = renderHook(() => useDrawWebGPUFIFOWaterfall());
     const fftData = new Float32Array(4096).fill(-60);
 
-    await act(async () => {
-      await result.current.drawWebGPUFIFOWaterfall({
-        canvas,
-        device: device as unknown as GPUDevice,
-        format: navigator.gpu.getPreferredCanvasFormat(),
-        fftData,
-        restoreTexture: {
-          data: new Uint8Array(4 * 4 * 4).fill(64),
-          width: 4,
-          height: 4,
-          writeRow: 2,
-        },
-        colormap: [
-          [0, 0, 0],
-          [255, 255, 255],
-        ],
-      });
+    await drawAfterWebGPUReady(result.current.drawWebGPUFIFOWaterfall, {
+      canvas,
+      device: device as unknown as GPUDevice,
+      format: navigator.gpu.getPreferredCanvasFormat(),
+      fftData,
+      restoreTexture: {
+        data: new Uint8Array(4 * 4 * 4).fill(64),
+        width: 4,
+        height: 4,
+        writeRow: 2,
+      },
+      colormap: [
+        [0, 0, 0],
+        [255, 255, 255],
+      ],
     });
 
     const countRowWrites = () =>
@@ -99,7 +125,7 @@ describe("canvas API integration", () => {
     const rowWritesAfterRestore = countRowWrites();
 
     await act(async () => {
-      await result.current.drawWebGPUFIFOWaterfall({
+      result.current.drawWebGPUFIFOWaterfall({
         canvas,
         device: device as unknown as GPUDevice,
         format: navigator.gpu.getPreferredCanvasFormat(),
@@ -127,17 +153,15 @@ describe("canvas API integration", () => {
 
     const { result } = renderHook(() => useDrawWebGPUFIFOWaterfall());
 
-    await act(async () => {
-      await result.current.drawWebGPUFIFOWaterfall({
-        canvas,
-        device: device as unknown as GPUDevice,
-        format: navigator.gpu.getPreferredCanvasFormat(),
-        fftData: new Float32Array(4096).fill(-45),
-        colormap: [
-          [0, 0, 0],
-          [255, 255, 255],
-        ],
-      });
+    await drawAfterWebGPUReady(result.current.drawWebGPUFIFOWaterfall, {
+      canvas,
+      device: device as unknown as GPUDevice,
+      format: navigator.gpu.getPreferredCanvasFormat(),
+      fftData: new Float32Array(4096).fill(-45),
+      colormap: [
+        [0, 0, 0],
+        [255, 255, 255],
+      ],
     });
 
     const encodersBeforeResize = global.getWebGPUCalls(
@@ -148,7 +172,7 @@ describe("canvas API integration", () => {
     canvas.height = 220;
 
     await act(async () => {
-      await result.current.drawWebGPUFIFOWaterfall({
+      result.current.drawWebGPUFIFOWaterfall({
         canvas,
         device: device as unknown as GPUDevice,
         format: navigator.gpu.getPreferredCanvasFormat(),
@@ -177,8 +201,9 @@ describe("canvas API integration", () => {
 
     const { result } = renderHook(() => useDrawWebGPUFIFOWaterfall());
 
-    await act(async () => {
-      await result.current.drawWebGPUFIFOWaterfall({
+    await drawAfterWebGPUReady(
+      result.current.drawWebGPUFIFOWaterfall,
+      {
         canvas,
         device: device as unknown as GPUDevice,
         format: navigator.gpu.getPreferredCanvasFormat(),
@@ -188,8 +213,8 @@ describe("canvas API integration", () => {
           [0, 0, 0],
           [255, 255, 255],
         ],
-      });
-    });
+      },
+    );
 
     const textureCreatesBeforeSwap =
       global.getWebGPUCalls("createTexture").length;

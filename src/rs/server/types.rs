@@ -95,6 +95,7 @@ pub enum SdrCommand {
     duration_s: f64,
     file_type: String,
     acquisition_mode: String,
+    preserve_current_center: bool,
     encrypted: bool,
     fido_vault: bool,
     session_token: Option<crate::authentication::fido_vault::VaultSessionId>,
@@ -115,6 +116,7 @@ pub enum SdrCommand {
   SetTransmitStatus {
     enabled: bool,
     device: String,
+    tx_source_id: Option<String>,
     serial_number: String,
     tx_signal: Option<String>,
     center_frequency_hz: Option<u64>,
@@ -317,6 +319,12 @@ pub struct WebSocketMessage {
   pub encrypted: Option<bool>,
   #[serde(skip_serializing_if = "Option::is_none", alias = "fidoVault")]
   pub fido_vault: Option<bool>,
+  #[serde(
+    skip_serializing_if = "Option::is_none",
+    alias = "preserveCurrentCenter",
+    default
+  )]
+  pub preserve_current_center: Option<bool>,
   #[serde(skip_serializing_if = "Option::is_none", alias = "screenWidth")]
   pub screen_width: Option<u32>,
   #[serde(skip_serializing_if = "Option::is_none")]
@@ -344,6 +352,8 @@ pub struct WebSocketMessage {
   pub duplex_mode: Option<String>,
   #[serde(skip_serializing_if = "Option::is_none", alias = "txDevice")]
   pub tx_device: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none", alias = "txSourceId")]
+  pub tx_source_id: Option<String>,
   #[serde(skip_serializing_if = "Option::is_none", alias = "sourceId")]
   #[validate(regex(path = *crate::server::utils::RE_SAFE_ID))]
   pub source_id: Option<String>,
@@ -435,6 +445,9 @@ pub struct SpectrumData {
   /// Power scale mode (dB or dBm)
   #[serde(skip_serializing_if = "Option::is_none")]
   pub power_scale: Option<PowerScale>,
+  /// Set by the Tx frame producer before the frame enters the broadcast queue.
+  #[serde(skip)]
+  pub is_tx_monitor: bool,
   /// Flag indicating whether this frame is a Tx preview frame
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub is_tx_preview: Option<bool>,
@@ -606,7 +619,7 @@ pub struct SdrConfig {
 }
 
 fn default_app_ppm_correction() -> bool {
-  true
+  false
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

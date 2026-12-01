@@ -4,6 +4,7 @@ import spectrumSlice from "@n-apt/redux/slices/spectrumSlice";
 import websocketMiddleware, {
   buildManagedRxOptions,
   getManagedStreamDebugSnapshot,
+  isCurrentManagedRxTarget,
   resetWebSocketMiddlewareState,
   resolveManagedRxDeviceOptionUpdates,
   shouldResetManagedRxStartupFrameRequest,
@@ -144,6 +145,37 @@ describe("managed stream message routing", () => {
         sourceStatuses: { "mock-apt": "receiving" },
       } as any),
     );
+  });
+
+  it("keeps the resolver-selected RX fallback when Mock Tx is active and selected", () => {
+    const rootState = {
+      sourceSelection: { selectedSourceId: "mock-tx" },
+      websocket: {
+        activeSourceId: "mock-tx",
+        sources: [
+          {
+            id: "mock-apt",
+            kind: "mock_apt",
+            capability: "rx",
+            status: "receiving",
+            iq_format: { element_type: "u8", layout: "interleaved_iq" },
+          },
+          {
+            id: "mock-tx",
+            kind: "mock_tx",
+            capability: "tx",
+            status: "standby",
+          },
+        ],
+        sourceStatuses: {
+          "mock-apt": "receiving",
+          "mock-tx": "standby",
+        },
+      },
+    };
+
+    expect(isCurrentManagedRxTarget(rootState, "mock-apt")).toBe(true);
+    expect(isCurrentManagedRxTarget(rootState, "mock-tx")).toBe(false);
   });
 
   afterEach(() => {
@@ -363,6 +395,85 @@ describe("managed stream message routing", () => {
     );
   });
 
+  it("releases a pending half-duplex Rx subscription before opening its Tx preview", async () => {
+    resetWebSocketMiddlewareState();
+    sockets = [];
+    store = configureStore({
+      reducer: {
+        websocket: websocketSlice,
+        spectrum: spectrumSlice,
+        sourceRouting: (state = { bindings: { "tx-suite:tx": "hackrf-1" } }) =>
+          state,
+        sourceSelection: (state = { selectedSourceId: "hackrf-1" }) => state,
+      },
+      middleware: (getDefaultMiddleware) =>
+        getDefaultMiddleware({ serializableCheck: false }).concat(websocketMiddleware),
+    }) as any;
+    store.dispatch({
+      type: "websocket/connect",
+      payload: { url: "ws://localhost/ws", aesKey: {} as CryptoKey, enabled: true },
+    });
+    sockets[0].readyState = WebSocket.OPEN;
+    sockets[0].onopen?.();
+    const source = {
+      id: "hackrf-1",
+      kind: "hackrf_one",
+      name: "HackRF One",
+      capability: "tx_rx",
+      duplex_mode: "half_duplex",
+      status: "receiving",
+      iq_format: { element_type: "u8", layout: "interleaved_iq", typed_array: "Uint8Array" },
+    };
+    store.dispatch(updateDeviceState({
+      activeSourceId: source.id,
+      sources: [source],
+      sourceStatuses: { [source.id]: "receiving" },
+    } as any));
+    const streamSocket = sockets[1];
+    streamSocket.readyState = WebSocket.OPEN;
+    streamSocket.onopen?.();
+    store.dispatch({ type: "txSuite/requestPreview" });
+
+    let txSubscribe: any;
+    await waitFor(() => {
+      const messages = streamSocket.send.mock.calls.map(([message]) =>
+        JSON.parse(message as string),
+      );
+      const rxClose = messages.findIndex(
+        (message) => message.type === "stream_unsubscribe" && message.stream.mode === "rx",
+      );
+      const txOpen = messages.findIndex(
+        (message) => message.type === "stream_subscribe" && message.stream.mode === "tx",
+      );
+      expect(rxClose).toBeGreaterThanOrEqual(0);
+      expect(txOpen).toBeGreaterThan(rxClose);
+      txSubscribe = messages[txOpen];
+    });
+
+    streamSocket.onmessage?.({
+      data: JSON.stringify({
+        type: "stream_subscribed",
+        subscriptionId: txSubscribe.subscriptionId,
+        sourceId: "hackrf-1",
+        mode: "tx",
+        streamEpoch: 1,
+        optionsRevision: 1,
+        state: "ready",
+        deliveryPolicy: "latest",
+        effectiveOptions: txSubscribe.options,
+      }),
+    } as MessageEvent);
+
+    await waitFor(() => {
+      const messages = streamSocket.send.mock.calls.map(([message]) =>
+        JSON.parse(message as string),
+      );
+      expect(messages.some(
+        (message) => message.type === "stream_request_frame" && message.stream.mode === "tx",
+      )).toBe(true);
+    });
+  });
+
   it("requests a paused frame with the managed subscriber identity", async () => {
     const streamSocket = await openManagedRxStream();
 
@@ -385,7 +496,7 @@ describe("managed stream message routing", () => {
     );
   });
 
-  it("queues a Tx preview request immediately after its option update", async () => {
+  it("waits for Mock Tx preview options before requesting the frame", async () => {
     store.dispatch(
       updateDeviceState({
         activeSourceId: "mock-tx",
@@ -408,37 +519,60 @@ describe("managed stream message routing", () => {
     );
     const streamSocket = await openManagedTxStream();
 
+    const options = {
+      centerFrequencyHz: 138_000_000,
+      sampleRateHz: 2_400_000,
+      bandwidthHz: 2_400_000,
+      viewCenterHz: 138_000_000,
+      viewSampleRateHz: 3_200_000,
+      signal: "wifi",
+      powerDbm: -18,
+      ifftSize: 1024,
+    };
     store.dispatch({
       type: "websocket/requestManagedStreamFrame",
       payload: {
         sourceId: "mock-tx",
         mode: "tx",
-        options: {
-          centerFrequencyHz: 138_000_000,
-          sampleRateHz: 2_400_000,
-          bandwidthHz: 2_400_000,
-          viewCenterHz: 138_000_000,
-          viewSampleRateHz: 3_200_000,
-          signal: "wifi",
-          powerDbm: -18,
-          ifftSize: 1024,
-        },
+        options,
       },
     });
 
+    let updateOptions: unknown;
     await waitFor(() => {
-      const messages = streamSocket.send.mock.calls.map(
-        ([message]) => message as string,
-      );
-      const updateIndex = messages.findIndex((message) =>
-        message.includes('"type":"stream_update_options"'),
-      );
-      const requestIndex = messages.findIndex((message) =>
-        message.includes('"type":"stream_request_frame"'),
-      );
-      expect(updateIndex).toBeGreaterThanOrEqual(0);
-      expect(requestIndex).toBeGreaterThan(updateIndex);
+      const serialized = streamSocket.send.mock.calls
+        .map(([message]) => message as string)
+        .find((message) => message.includes('"type":"stream_update_options"'));
+      expect(serialized).toBeDefined();
+      updateOptions = (JSON.parse(serialized!) as { options: unknown }).options;
     });
+    expect(streamSocket.send).not.toHaveBeenCalledWith(
+      expect.stringContaining('"type":"stream_request_frame"'),
+    );
+
+    streamSocket.onmessage?.({
+      data: JSON.stringify({
+        type: "stream_options_applied",
+        sourceId: "mock-tx",
+        mode: "tx",
+        streamEpoch: 1,
+        optionsRevision: 2,
+        options: updateOptions,
+      }),
+    } as MessageEvent);
+
+    await waitFor(() =>
+      expect(streamSocket.send).toHaveBeenCalledWith(
+        expect.stringContaining('"type":"stream_request_frame"'),
+      ),
+    );
+    const updateCall = streamSocket.send.mock.calls.findIndex(([message]) =>
+      (message as string).includes('"type":"stream_update_options"'),
+    );
+    const requestCall = streamSocket.send.mock.calls.findIndex(([message]) =>
+      (message as string).includes('"type":"stream_request_frame"'),
+    );
+    expect(requestCall).toBeGreaterThan(updateCall);
   });
 
   it("waits for settled viewport options before requesting the paused frame", async () => {

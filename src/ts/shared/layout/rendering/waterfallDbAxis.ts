@@ -8,7 +8,7 @@ export type WaterfallDbAxisOptions = {
   waterfallCanvas: HTMLCanvasElement;
   dbMin: number;
   dbMax: number;
-  unit: "dB" | "dBm";
+  unit: string;
   theme: WaterfallDbAxisTheme;
   devicePixelRatio?: number;
   /** Destination plot dimensions matching the FFT snapshot grid. */

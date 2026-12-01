@@ -45,6 +45,19 @@ export const shouldClearWebGpuForPlaceholder = (
   kind: string | null | undefined,
 ): boolean => kind === "error" || kind === "disconnected";
 
+/** Wait until the departing session has been saved before rendering its successor. */
+export const isVisualizerSessionReadyForFrame = (activeSession: string, selectedSession: string): boolean =>
+  activeSession === selectedSession;
+
+/** A restored target owns its own history even while the old frame is displayed. */
+export const shouldScheduleSourcePresentationReset = ({
+  stalePresentation,
+  targetSessionRestored,
+}: {
+  stalePresentation: boolean;
+  targetSessionRestored: boolean;
+}): boolean => stalePresentation && !targetSessionRestored;
+
 /**
  * Resolves when a deferred source-boundary GPU reset may be committed.
  *
@@ -211,8 +224,7 @@ export const getWebGpuStreamResetKey = ({
 
 /**
  * Pause/resume and source handoff are presentation state, not canvas mount
- * boundaries. Only the reset epoch drives the key: selection and same-source
- * reconnect boundaries advance the epoch, so the epoch alone is sufficient.
+ * boundaries. Only same-source reconnects advance the canvas reset epoch.
  */
 export const getVisualizerLifecycleKey = ({
   epoch,
@@ -262,9 +274,8 @@ export const shouldResetVisualPresentationForSelection = (
 
 /**
  * Resolve the presentation reset for a source lifecycle transition.
- * Source selection is a hard ownership boundary: the target must not inherit
- * a paused frame or painted GPU texture from the previous source while its
- * first frame is still in flight. Same-source reconnects use the same reset.
+ * Source selection changes frame ownership without remounting the canvas.
+ * Same-source reconnects reset the canvas lifecycle.
  */
 export const resolveWebGpuStreamTransition = (
   previous: WebGpuStreamIdentity | null,
@@ -280,7 +291,7 @@ export const resolveWebGpuStreamTransition = (
 
   return {
     clearLiveFrame: selectionBoundary || reconnectBoundary,
-    advanceResetEpoch: selectionBoundary || reconnectBoundary,
+    advanceResetEpoch: reconnectBoundary,
   };
 };
 

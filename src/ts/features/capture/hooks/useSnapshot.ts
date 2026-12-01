@@ -1,8 +1,5 @@
-import { useCallback, useState, useMemo, useRef, useEffect } from "react";
-import {
-  FFT_AREA_MIN,
-  findBestFrequencyRange,
-} from "@n-apt/consts";
+import { useCallback, useState, useMemo, useRef, useEffect, useContext } from "react";
+import { FFT_AREA_MIN, findBestFrequencyRange } from "@n-apt/consts";
 import { THEME_TOKENS } from "@n-apt/consts";
 import {
   clearSnapshotProgress,
@@ -46,9 +43,7 @@ import {
   getAntiAliasingParams,
 } from "@n-apt/math/antiAliasing";
 import { formatTimestampWithTimezone } from "@n-apt/math/formatters";
-import {
-  formatFrequency,
-} from "@n-apt/math/frequency";
+import { formatFrequency } from "@n-apt/math/frequency";
 import {
   buildFrequencyAxisTheme,
   composeCanvasWithFrequencyAxis,
@@ -73,14 +68,14 @@ import {
   normalizeWaterfallDbForColor,
   WATERFALL_ONSCREEN_COLOR_MAX,
 } from "@n-apt/spectrum/public/waterfallColor";
-import { useTheme } from "styled-components";
+import { ThemeContext } from "styled-components";
 import type { AppStyledTheme } from "@n-apt/ui/Theme";
 import { formatSnapshotLocationLine } from "@n-apt/capture/snapshotLocation";
+import type { SnapshotMetadata } from "@n-apt/types/captureMetadata";
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
-export type SnapshotAspectRatio =
-  "default" | "4:3" | "16:10" | "16:9" | "19.5:9";
+export type SnapshotAspectRatio = "default" | "4:3" | "16:10" | "16:9" | "19.5:9";
 
 export type SnapshotOptions = {
   whole: boolean;
@@ -96,25 +91,23 @@ export type SnapshotOptions = {
   activeSignalArea?: string;
   activeSignalAreaBounds?: { min: number; max: number } | null;
   sourceName?: string;
+  metadata?: SnapshotMetadata;
   gain?: number;
   ppm?: number;
   sdrSettingsLabel?: string;
   fftSize?: number | string;
   modeLabel?: string;
   wholeChannelSegments?: WholeChannelSnapshotSegment[];
-  getWholeChannelSegmentFrames?: () => AsyncGenerator<
-    WholeChannelSnapshotSegment[],
-    void,
-    void
-  >;
+  getWholeChannelSegmentFrames?: (
+    frameRate?: number,
+  ) => AsyncGenerator<WholeChannelSnapshotSegment[], void, void>;
   videoFrameRate?: number;
   getVideoSourceCanvases?: () => {
     spectrum: HTMLCanvasElement | null;
     spectrumOverlay?: HTMLCanvasElement | null;
     waterfall?: HTMLCanvasElement | null;
   };
-  prepareVideoRecording?: () =>
-    void | Promise<void> | (() => void | Promise<void>);
+  prepareVideoRecording?: () => void | Promise<void> | (() => void | Promise<void>);
   aspectRatio?: SnapshotAspectRatio;
   fileTimestamp?: string;
   stitchOptions?: { jsAntiAliasing: boolean; jsNoiseFloorMatching: boolean };
@@ -270,11 +263,43 @@ async function recordSnapshotFramesToVideo(
   const ctx = recordingCanvas.getContext("2d");
   if (!ctx) throw new Error("Unable to initialize the video recording canvas.");
 
-  ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(firstFrame, 0, 0);
-
   const safeFrameRate = normalizeSnapshotVideoFrameRate(frameRate);
-  const stream = recordingCanvas.captureStream(safeFrameRate);
+  ctx.imageSmoothingEnabled = false;
+  drawRecordingFrame(ctx, recordingCanvas, firstFrame);
+
+  const webCodecsWriter = await createSnapshotVideoWriter(
+    recordingCanvas,
+    preferredFormat,
+    safeFrameRate,
+  );
+  if (webCodecsWriter) {
+    const frameDurationSeconds = 1 / safeFrameRate;
+    const frameCount = Math.max(
+      1,
+      Math.round((durationMs / 1000) * safeFrameRate),
+    );
+    const recordingStartedAt = performance.now();
+
+    for (let frameIndex = 0; frameIndex < frameCount; frameIndex++) {
+      if (frameIndex > 0) {
+        const targetTime =
+          recordingStartedAt + (frameIndex * 1000) / safeFrameRate;
+        await waitForRecordingFrame(targetTime - performance.now());
+        const frame = await renderFrame();
+        drawRecordingFrame(ctx, recordingCanvas, frame);
+      }
+      await webCodecsWriter.addFrame(
+        frameIndex * frameDurationSeconds,
+        frameDurationSeconds,
+      );
+    }
+
+    const blob = await webCodecsWriter.finish();
+    const extension = preferredFormat ?? "webm";
+    downloadBlob(blob, `${baseFilename}.${extension}`);
+    return;
+  }
+
   const supportedMimeTypes = preferredFormat
     ? SNAPSHOT_VIDEO_MIME_TYPES[preferredFormat]
     : [...SNAPSHOT_VIDEO_MIME_TYPES.mp4, ...SNAPSHOT_VIDEO_MIME_TYPES.webm];
@@ -289,6 +314,7 @@ async function recordSnapshotFramesToVideo(
     throw new Error("Your browser cannot record this canvas as a video.");
   }
 
+  const stream = recordingCanvas.captureStream(safeFrameRate);
   const recorder = new MediaRecorder(stream, {
     mimeType,
     videoBitsPerSecond: SNAPSHOT_VIDEO_BITRATE,
@@ -312,14 +338,7 @@ async function recordSnapshotFramesToVideo(
       const startedAt = performance.now();
       void renderFrame().then((frame) => {
         if (stopped) return;
-        if (recordingCanvas.width !== frame.width)
-          recordingCanvas.width = Math.max(1, frame.width);
-        if (recordingCanvas.height !== frame.height)
-          recordingCanvas.height = Math.max(1, frame.height);
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.imageSmoothingEnabled = false;
-        ctx.clearRect(0, 0, recordingCanvas.width, recordingCanvas.height);
-        ctx.drawImage(frame, 0, 0);
+        drawRecordingFrame(ctx, recordingCanvas, frame);
         const spent = performance.now() - startedAt;
         timerId = window.setTimeout(tick, Math.max(0, frameIntervalMs - spent));
       });
@@ -339,6 +358,178 @@ async function recordSnapshotFramesToVideo(
 
   const extension = mimeType.startsWith("video/mp4") ? "mp4" : "webm";
   downloadBlob(stop, `${baseFilename}.${extension}`);
+}
+
+type SnapshotVideoWriter = {
+  addFrame(timestampSeconds: number, durationSeconds: number): Promise<void>;
+  finish(): Promise<Blob>;
+};
+
+async function createSnapshotVideoWriter(
+  canvas: HTMLCanvasElement,
+  preferredFormat: SnapshotVideoFormat | null,
+  frameRate: number,
+): Promise<SnapshotVideoWriter | null> {
+  if (!preferredFormat || typeof VideoEncoder === "undefined") return null;
+
+  let output: import("mediabunny").Output | null = null;
+  try {
+    const {
+      BufferTarget,
+      CanvasSource,
+      Mp4OutputFormat,
+      Quality,
+      WebMOutputFormat,
+      canEncodeVideo,
+      Output,
+    } = await import("mediabunny");
+    const format =
+      preferredFormat === "mp4"
+        ? new Mp4OutputFormat()
+        : new WebMOutputFormat();
+    const target = new BufferTarget();
+    const bitrate = getRecordingBitrate({
+      width: canvas.width,
+      height: canvas.height,
+    });
+    const quality = new Quality({ bitrate, bitrateMode: "variable" });
+    const codecs =
+      preferredFormat === "mp4"
+        ? (["avc"] as const)
+        : (["vp9", "vp8"] as const);
+    let codec: (typeof codecs)[number] | undefined;
+
+    for (const candidate of codecs) {
+      if (
+        format.getSupportedCodecs().includes(candidate) &&
+        (await canEncodeVideo(candidate, {
+          width: canvas.width,
+          height: canvas.height,
+          frameRate,
+          quality,
+        }))
+      ) {
+        codec = candidate;
+        break;
+      }
+    }
+    if (!codec) return null;
+
+    const videoSource = new CanvasSource(canvas, { codec, quality });
+    output = new Output({ format, target });
+    output.addVideoTrack(videoSource, { frameRate });
+    await output.start();
+
+    return {
+      addFrame: (timestampSeconds, durationSeconds) =>
+        videoSource.add(timestampSeconds, durationSeconds),
+      finish: async () => {
+        await output!.finalize();
+        if (!target.buffer) {
+          throw new Error("The video encoder produced an empty file.");
+        }
+        return new Blob([target.buffer], { type: format.mimeType });
+      },
+    };
+  } catch {
+    if (output && output.state !== "finalized" && output.state !== "canceled") {
+      await output.cancel().catch(() => undefined);
+    }
+    return null;
+  }
+}
+
+function drawRecordingFrame(
+  ctx: CanvasRenderingContext2D,
+  recordingCanvas: HTMLCanvasElement,
+  frame: HTMLCanvasElement,
+): void {
+  if (recordingCanvas.width !== frame.width)
+    recordingCanvas.width = Math.max(1, frame.width);
+  if (recordingCanvas.height !== frame.height)
+    recordingCanvas.height = Math.max(1, frame.height);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  ctx.clearRect(0, 0, recordingCanvas.width, recordingCanvas.height);
+  ctx.drawImage(frame, 0, 0);
+}
+
+function cloneRecordingFrame(frame: HTMLCanvasElement): HTMLCanvasElement {
+  const clone = document.createElement("canvas");
+  clone.width = frame.width;
+  clone.height = frame.height;
+  const context = clone.getContext("2d", { alpha: false });
+  if (!context) throw new Error("Unable to copy a video frame.");
+  context.drawImage(frame, 0, 0);
+  return clone;
+}
+
+function waitForRecordingFrame(delayMs: number): Promise<void> {
+  if (delayMs <= 0) return Promise.resolve();
+  return new Promise((resolve) => window.setTimeout(resolve, delayMs));
+}
+
+async function recordSnapshotFrameIteratorToVideo(
+  firstFrame: HTMLCanvasElement,
+  remainingFrames: AsyncIterator<HTMLCanvasElement>,
+  baseFilename: string,
+  preferredFormat: SnapshotVideoFormat,
+  frameRate: number,
+  onFrame?: (frameNumber: number) => void,
+): Promise<void> {
+  const safeFrameRate = normalizeSnapshotVideoFrameRate(frameRate);
+  const recordingCanvas = document.createElement("canvas");
+  recordingCanvas.width = Math.max(1, firstFrame.width);
+  recordingCanvas.height = Math.max(1, firstFrame.height);
+  const ctx = recordingCanvas.getContext("2d", { alpha: false });
+  if (!ctx) throw new Error("Unable to initialize the video recording canvas.");
+  ctx.imageSmoothingEnabled = false;
+  drawRecordingFrame(ctx, recordingCanvas, firstFrame);
+
+  const writer = await createSnapshotVideoWriter(
+    recordingCanvas,
+    preferredFormat,
+    safeFrameRate,
+  );
+  if (!writer) {
+    const frames = [cloneRecordingFrame(firstFrame)];
+    for (
+      let next = await remainingFrames.next();
+      !next.done;
+      next = await remainingFrames.next()
+    ) {
+      frames.push(cloneRecordingFrame(next.value));
+      onFrame?.(frames.length);
+    }
+    await recordCanvasFramesToVideo(
+      frames,
+      baseFilename,
+      preferredFormat,
+      safeFrameRate,
+    );
+    return;
+  }
+
+  const frameDurationSeconds = 1 / safeFrameRate;
+  let frameNumber = 1;
+  await writer.addFrame(0, frameDurationSeconds);
+  onFrame?.(frameNumber);
+  for (
+    let next = await remainingFrames.next();
+    !next.done;
+    next = await remainingFrames.next()
+  ) {
+    drawRecordingFrame(ctx, recordingCanvas, next.value);
+    await writer.addFrame(
+      frameNumber * frameDurationSeconds,
+      frameDurationSeconds,
+    );
+    frameNumber += 1;
+    onFrame?.(frameNumber);
+  }
+
+  const blob = await writer.finish();
+  downloadBlob(blob, `${baseFilename}.${preferredFormat}`);
 }
 
 async function recordCanvasFramesToVideo(
@@ -558,43 +749,32 @@ function drawTwoChannelSnapshotBoundaries(
   ctx.restore();
 }
 
-export function buildSnapshotStatsLines({
-  range,
-  timestampLabel,
-  deviceName,
-  channelName,
-  fftSize,
-  fftWindow,
-  gain,
-  ppm,
-  gainLabel,
-  modeLabel,
-  activeSignalAreaBounds,
-  signalAreaBounds,
-  hardwareSampleRateHz,
-  showGeolocation,
-  geolocation,
-  locationLabel,
-  whole,
-}: {
-  range: Range;
-  timestampLabel: string;
-  deviceName?: string;
-  channelName?: string;
-  fftSize?: number | string;
-  fftWindow?: string;
-  gain?: number;
-  ppm?: number;
-  gainLabel?: string;
-  modeLabel?: string;
-  activeSignalAreaBounds?: { min: number; max: number } | null;
-  signalAreaBounds?: SignalAreaBounds | null;
-  hardwareSampleRateHz?: number;
-  showGeolocation?: boolean;
-  geolocation?: { lat: string; lon: string } | null;
-  locationLabel?: string | null;
-  whole?: boolean;
-}): string[] {
+export function buildSnapshotStatsLines(metadata: SnapshotMetadata): string[] {
+  const [rangeMin = 0, rangeMax = 1] = metadata.frequency_range ?? [];
+  const range = { min: rangeMin, max: rangeMax };
+  const deviceName = metadata.source_device;
+  const channelName = metadata.channel_name;
+  const fftSize = metadata.fft_size;
+  const fftWindow = metadata.fft_window;
+  const gain = metadata.gain;
+  const ppm = metadata.ppm;
+  const gainLabel = metadata.gain_label;
+  const modeLabel = metadata.mode_label;
+  const spectrogramType = metadata.spectrogram_type;
+  const activeSignalAreaBounds = metadata.active_signal_area_bounds;
+  const signalAreaBounds = metadata.signal_area_bounds as SignalAreaBounds | null | undefined;
+  const hardwareSampleRateHz = metadata.hardware_sample_rate_hz;
+  const showGeolocation = metadata.show_geolocation;
+  const locationLabel = metadata.location_label;
+  const latitude = metadata.geolocation?.latitude;
+  const longitude = metadata.geolocation?.longitude;
+  const geolocation =
+    Number.isFinite(latitude) && Number.isFinite(longitude)
+      ? { lat: latitude!.toFixed(6), lon: longitude!.toFixed(6) }
+      : null;
+  const whole = metadata.whole;
+  const timestampLabel =
+    metadata.timestamp_label ?? metadata.timestamp_utc ?? fmtTimestamp();
   const renderedSpanHz = range.max - range.min;
   const activeChannelSpanHz =
     Number.isFinite(activeSignalAreaBounds?.max ?? Number.NaN) &&
@@ -626,6 +806,7 @@ export function buildSnapshotStatsLines({
         range.min);
 
   const channelLabel =
+    metadata.channel_label ??
     formatVisibleChannels(range, signalAreaBounds) ??
     (channelName && activeChannelVisible
       ? isWholeChannel
@@ -648,10 +829,21 @@ export function buildSnapshotStatsLines({
       precisionKHz: 2,
       trimTrailingZeros: true,
     });
+  const isMockDevice =
+    metadata.device_profile?.kind?.toLowerCase().includes("mock") === true ||
+    /\bmock\b/i.test(deviceName ?? "");
+  const reportedSerialNumber = metadata.device_profile?.serial_number?.trim();
+  // RTL-SDRs often expose this shared default USB descriptor value. It may be
+  // genuine descriptor data, but it is not a useful per-device serial number.
+  const serialNumber =
+    isMockDevice || reportedSerialNumber === "00000001"
+      ? undefined
+      : reportedSerialNumber;
   const lines = [
     `${formatSnapshotRangeFrequency(range.min)} – ${formatSnapshotRangeFrequency(range.max)}`,
     timestampLabel,
     `Device Name: ${deviceName || "Unknown"}`,
+    ...(serialNumber ? [`Device Serial Number: ${serialNumber}`] : []),
     channelLabel,
     `FFT size (# of points): ${fftSize ?? "?"}${fftWindowLabel}`,
     gainLabel ?? derivedGainLabel ?? "Gain: Auto | PPM: 0",
@@ -659,6 +851,10 @@ export function buildSnapshotStatsLines({
 
   if (showGeolocation && geolocation) {
     lines.push(formatSnapshotLocationLine(geolocation, locationLabel));
+  }
+
+  if (spectrogramType) {
+    lines.push(`Spectrogram Type: ${spectrogramType}`);
   }
 
   return lines;
@@ -1007,6 +1203,7 @@ function renderLayeredSpectrumFrame(
   args: SpectrumFrameArgs,
   pool: ScratchCanvasPool,
   layers: SpectrumLayerCache,
+  targetContext?: CanvasRenderingContext2D,
 ): HTMLCanvasElement {
   const {
     data,
@@ -1053,8 +1250,10 @@ function renderLayeredSpectrumFrame(
     layers.key = key;
   }
 
-  const canvas = pool.acquire("spectrumFrame", pixelWidth, pixelHeight);
-  const ctx = canvas.getContext("2d");
+  const canvas =
+    targetContext?.canvas ??
+    pool.acquire("spectrumFrame", pixelWidth, pixelHeight);
+  const ctx = targetContext ?? canvas.getContext("2d");
   if (!ctx) return canvas;
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1471,15 +1670,19 @@ export function composeWholeChannelWaterfallCanvas(
   pixelWidth: number,
   pixelHeight: number,
   waterfallBg?: string,
+  pool?: ScratchCanvasPool | null,
 ): HTMLCanvasElement | null {
   if (!segments.length) return null;
 
   const totalSpan = fullRange.max - fullRange.min;
   if (!(totalSpan > 0)) return null;
 
-  const canvas = document.createElement("canvas");
-  canvas.width = pixelWidth;
-  canvas.height = pixelHeight;
+  const canvas = acquireCanvas(
+    pool,
+    "wholeChannelWaterfall",
+    pixelWidth,
+    pixelHeight,
+  );
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
 
@@ -1512,7 +1715,7 @@ export function composeWholeChannelWaterfallCanvas(
       segment.data,
       targetWidth,
       plotPixelH,
-      { marginX: 0, marginY: 0, noBackground: true, waterfallBg },
+      { marginX: 0, marginY: 0, noBackground: true, waterfallBg, pool },
     );
     if (!segmentCanvas) continue;
 
@@ -1546,6 +1749,7 @@ export async function composeWholeChannelSpectrumCanvas(
   crispTrace: boolean = false,
   activeSignalAreaBounds?: { min: number; max: number } | null,
   activeSignalAreaLabel?: string,
+  pool?: ScratchCanvasPool | null,
 ): Promise<HTMLCanvasElement | null> {
   if (!segments.length) return null;
 
@@ -1589,6 +1793,7 @@ export async function composeWholeChannelSpectrumCanvas(
     false,
     activeSignalAreaBounds,
     activeSignalAreaLabel,
+    pool,
   );
 }
 
@@ -1639,7 +1844,10 @@ async function recordSVGFramesToAnimatedSvg(
   await collectFrame();
 }
 
-export function sampleFramesEvenly(frames: string[], targetCount: number): string[] {
+export function sampleFramesEvenly(
+  frames: string[],
+  targetCount: number,
+): string[] {
   if (frames.length <= targetCount) return frames;
 
   // Sample frames evenly across the entire capture duration
@@ -2184,6 +2392,7 @@ function buildLiveSpectrumSnapshotCanvas(
   theme: SnapshotTheme,
   activeSignalAreaBounds?: { min: number; max: number } | null,
   activeSignalAreaLabel?: string,
+  pool?: ScratchCanvasPool | null,
 ): HTMLCanvasElement | null {
   const source = canvases?.spectrum;
   if (!source || source.width <= 0 || source.height <= 0) return null;
@@ -2203,6 +2412,7 @@ function buildLiveSpectrumSnapshotCanvas(
     false,
     activeSignalAreaBounds,
     activeSignalAreaLabel,
+    pool,
   );
 }
 
@@ -2217,7 +2427,6 @@ export function renderStatsRowCanvas(
 
   const plotLeft = 52;
   const plotRight = 40;
-  const _padX = 12;
   const padY = 12;
   const fontBoost = aspectRatio && aspectRatio !== "default" ? 5 : 0;
   const baseFontSize = 17 + fontBoost;
@@ -2227,22 +2436,78 @@ export function renderStatsRowCanvas(
     /^(?:Location:\s*)?[-+]?\d+(?:\.\d+)?,\s*[-+]?\d+(?:\.\d+)?(?:\s+–\s+.*)?$/.test(
       lastLine,
     );
-  const columnLines = hasFullWidthLocation
-    ? statsLines.slice(0, -1)
+  const serialLine = statsLines.find((line) =>
+    line.startsWith("Device Serial Number:"),
+  );
+  const linesWithoutSerial = serialLine
+    ? statsLines.filter((line) => line !== serialLine)
     : statsLines;
+  const columnLines = hasFullWidthLocation
+    ? linesWithoutSerial.slice(0, -1)
+    : linesWithoutSerial;
   const locationLine = hasFullWidthLocation ? lastLine : null;
   const splitIndex = Math.ceil(columnLines.length / 2);
   const leftLines = columnLines.slice(0, splitIndex);
   const rightLines = columnLines.slice(splitIndex);
-  const columnRowCount = Math.max(leftLines.length, rightLines.length);
-  const rowCount = columnRowCount + (locationLine ? 1 : 0);
-  const locationTopGap = locationLine ? 6 : 0;
-  const dividerH = 1;
-  const boxH = rowCount * lh + padY * 2 + dividerH + locationTopGap;
-
-  const canvas = acquireCanvas(pool, "statsRow", width, boxH);
+  const canvas = acquireCanvas(pool, "statsRow", width, 1);
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
+  const font = `${baseFontSize}px "JetBrains Mono", monospace`;
+  ctx.font = font;
+  const markerWidth = ctx.measureText("-").width + 4;
+  const availableWidth = Math.max(1, width - plotLeft - plotRight);
+  const centerGap = Math.max(32, Math.round(availableWidth * 0.08));
+  const columnWidth = Math.max(1, (availableWidth - centerGap) / 2);
+  const rightColumnX = plotLeft + columnWidth + centerGap;
+  const rows: { left: string; right?: string; gap?: number; continuation?: boolean }[] = [];
+
+  // Each column wraps independently; long tokens such as serials can split.
+  const wrapLine = (line: string, width: number): string[] => {
+    const textWidth = Math.max(1, width - markerWidth);
+    const lines: string[] = [];
+    let remaining = line;
+    while (remaining.length) {
+      let count = remaining.length;
+      if (ctx.measureText(remaining).width > textWidth) {
+        let low = 1;
+        let high = remaining.length;
+        while (low < high) {
+          const mid = Math.ceil((low + high) / 2);
+          if (ctx.measureText(remaining.slice(0, mid)).width <= textWidth) low = mid;
+          else high = mid - 1;
+        }
+        count = low;
+        const space = remaining.lastIndexOf(" ", count);
+        if (space > 0) count = space;
+      }
+      lines.push(remaining.slice(0, count));
+      remaining = remaining.slice(count).trimStart();
+    }
+    return lines;
+  };
+
+  for (let i = 0; i < Math.max(leftLines.length, rightLines.length); i++) {
+    const left = wrapLine(leftLines[i] ?? "", columnWidth);
+    const right = wrapLine(rightLines[i] ?? "", columnWidth);
+    for (let j = 0; j < Math.max(left.length, right.length); j++) {
+      rows.push({ left: left[j] ?? "", right: right[j], continuation: j > 0 });
+    }
+  }
+  if (serialLine) {
+    wrapLine(serialLine, availableWidth).forEach((left, i) => {
+      rows.push({ left, continuation: i > 0 });
+    });
+  }
+  if (locationLine) {
+    wrapLine(locationLine, availableWidth).forEach((left, i) => {
+      rows.push({ left, gap: i === 0 ? 6 : 0, continuation: i > 0 });
+    });
+  }
+  const dividerH = 1;
+  const boxH = rows.length * lh + padY * 2 + dividerH +
+    rows.reduce((total, row) => total + (row.gap ?? 0), 0);
+  // Resizing clears context state; set the font again before drawing.
+  canvas.height = boxH;
 
   const divider = theme.grid;
   const textColor = theme.text;
@@ -2264,28 +2529,22 @@ export function renderStatsRowCanvas(
   ctx.textBaseline = "alphabetic";
   ctx.font = `${baseFontSize}px "JetBrains Mono", monospace`;
 
-  const drawLine = (line: string, x: number, y: number) => {
-    ctx.fillStyle = markerMutedColor;
-    ctx.fillText("-", x, y);
+  const drawLine = (line: string, x: number, y: number, continuation = false) => {
+    if (!continuation) {
+      ctx.fillStyle = markerMutedColor;
+      ctx.fillText("-", x, y);
+    }
     const pointWidth = ctx.measureText("-").width;
     ctx.fillStyle = markerColor;
     ctx.fillText(line, x + pointWidth + 4, y);
   };
 
-  const availableWidth = Math.max(1, width - plotLeft - plotRight);
-  const centerGap = Math.max(32, Math.round(availableWidth * 0.08));
-  const leftColumnX = plotLeft;
-  const rightColumnX = plotLeft + Math.round((availableWidth - centerGap) / 2);
-
-  for (let i = 0; i < columnRowCount; i++) {
-    const y = padY + (i + 0.8) * lh;
-    if (leftLines[i]) drawLine(leftLines[i], leftColumnX, y);
-    if (rightLines[i]) drawLine(rightLines[i], rightColumnX, y);
-  }
-
-  if (locationLine) {
-    const y = padY + (columnRowCount + 0.8) * lh + locationTopGap;
-    drawLine(locationLine, leftColumnX, y);
+  let y = padY + 0.8 * lh;
+  for (const row of rows) {
+    y += row.gap ?? 0;
+    if (row.left) drawLine(row.left, plotLeft, y, row.continuation);
+    if (row.right) drawLine(row.right, rightColumnX, y, row.continuation);
+    y += lh;
   }
 
   return canvas;
@@ -2388,6 +2647,7 @@ export function buildFastSpectrumCanvas(
     signalAreaBounds?: Record<string, { min: number; max: number }> | null;
     activeSignalAreaBounds?: { min: number; max: number } | null;
     sourceName?: string;
+    metadata?: SnapshotMetadata;
     sdrSettingsLabel?: string;
     gain?: number;
     ppm?: number;
@@ -2419,27 +2679,33 @@ export function buildFastSpectrumCanvas(
 
   const statsLines = options?.showStats
     ? buildSnapshotStatsLines({
-        range: visualRange,
-        timestampLabel: fmtTimestamp(),
-        deviceName:
-          options?.sourceName ||
+        ...options?.metadata,
+        frequency_range: [visualRange.min, visualRange.max],
+        timestamp_label: fmtTimestamp(),
+        source_device:
+          options?.metadata?.source_device || options?.sourceName ||
           (snapshotData.isDeviceConnected ? "SDR" : "Offline"),
-        channelName: options?.activeSignalArea,
-        activeSignalAreaBounds: options?.activeSignalAreaBounds,
-        signalAreaBounds: options?.signalAreaBounds,
+        channel_name: options?.activeSignalArea,
+        active_signal_area_bounds: options?.activeSignalAreaBounds,
+        signal_area_bounds: options?.signalAreaBounds,
         whole: false,
-        hardwareSampleRateHz: snapshotData.hardwareSampleRateHz,
-        fftSize:
+        hardware_sample_rate_hz: snapshotData.hardwareSampleRateHz,
+        fft_size:
           options?.fftSize !== undefined
             ? options.fftSize
             : snapshotData.fftSize,
-        fftWindow: snapshotData.fftWindow,
+        fft_window: snapshotData.fftWindow,
         gain: options?.gain,
         ppm: options?.ppm,
-        gainLabel: options?.sdrSettingsLabel,
-        showGeolocation: options?.showGeolocation ?? false,
-        geolocation: options?.geolocation,
-        locationLabel: options?.locationLabel,
+        gain_label: options?.sdrSettingsLabel,
+        show_geolocation: options?.showGeolocation ?? false,
+        geolocation: options?.geolocation
+          ? {
+              latitude: Number(options.geolocation.lat),
+              longitude: Number(options.geolocation.lon),
+            }
+          : undefined,
+        location_label: options?.locationLabel,
       })
     : [];
 
@@ -2739,10 +3005,14 @@ export function buildFastWaterfallCanvas(
     signalAreaBounds?: Record<string, { min: number; max: number }> | null;
     activeSignalAreaBounds?: { min: number; max: number } | null;
     sourceName?: string;
+    metadata?: SnapshotMetadata;
     sdrSettingsLabel?: string;
     gain?: number;
     ppm?: number;
     fftSize?: number | string;
+    spectrogramType?: string;
+    preserveWaterfallEdges?: boolean;
+    waterfallPlotInsets?: { left?: number; right?: number };
     aspectRatio?: SnapshotAspectRatio;
     scratch?: FastFrameScratch | null;
   },
@@ -2769,27 +3039,37 @@ export function buildFastWaterfallCanvas(
   const statsLines =
     options?.showStats && snapshotData
       ? buildSnapshotStatsLines({
-          range: effectiveRange ?? { min: 0, max: 1 },
-          timestampLabel: fmtTimestamp(),
-          deviceName:
-            options?.sourceName ||
+          ...options?.metadata,
+          frequency_range: [
+            (effectiveRange ?? { min: 0, max: 1 }).min,
+            (effectiveRange ?? { min: 0, max: 1 }).max,
+          ],
+          timestamp_label: fmtTimestamp(),
+          source_device:
+            options?.metadata?.source_device || options?.sourceName ||
             (snapshotData.isDeviceConnected ? "SDR" : "Offline"),
-          channelName: options?.activeSignalArea,
-          activeSignalAreaBounds: options?.activeSignalAreaBounds,
-          signalAreaBounds: options?.signalAreaBounds,
+          channel_name: options?.activeSignalArea,
+          active_signal_area_bounds: options?.activeSignalAreaBounds,
+          signal_area_bounds: options?.signalAreaBounds,
           whole: false,
-          hardwareSampleRateHz: snapshotData.hardwareSampleRateHz,
-          fftSize:
+          hardware_sample_rate_hz: snapshotData.hardwareSampleRateHz,
+          fft_size:
             options?.fftSize !== undefined
               ? options.fftSize
               : snapshotData.fftSize,
-          fftWindow: snapshotData.fftWindow,
+          fft_window: snapshotData.fftWindow,
           gain: options?.gain,
           ppm: options?.ppm,
-          gainLabel: options?.sdrSettingsLabel,
-          showGeolocation: options?.showGeolocation ?? false,
-          geolocation: options?.geolocation,
-          locationLabel: options?.locationLabel,
+          gain_label: options?.sdrSettingsLabel,
+          spectrogram_type: options?.spectrogramType,
+          show_geolocation: options?.showGeolocation ?? false,
+          geolocation: options?.geolocation
+            ? {
+                latitude: Number(options.geolocation.lat),
+                longitude: Number(options.geolocation.lon),
+              }
+            : undefined,
+          location_label: options?.locationLabel,
         })
       : [];
   const sourceCanvas = renderFastWaterfallBase(
@@ -2798,6 +3078,7 @@ export function buildFastWaterfallCanvas(
     height,
     canvases,
     pool,
+    options?.preserveWaterfallEdges,
   );
 
   const composed = composeFrequencyAxis(
@@ -2805,6 +3086,7 @@ export function buildFastWaterfallCanvas(
     effectiveRange ?? { min: 0, max: 1 },
     fallbackAxisTheme,
     scratch,
+    options?.waterfallPlotInsets,
   );
 
   const statsRow = options?.showStats
@@ -2884,14 +3166,14 @@ function renderFastWaterfallBase(
     | null
     | undefined,
   pool: ScratchCanvasPool | null,
+  preserveWaterfallEdges = false,
 ): HTMLCanvasElement | null {
   const liveGpu = canvases?.waterfallGpu;
   const hasCapturedTexture = hasCapturedWaterfallData(snapshotData);
 
   if (liveGpu && !hasCapturedTexture) {
-    // WebGPU canvases can read back blank after presenting, so the renderer
-    // keeps the last presented frame alongside them. Prefer retained history
-    // when available because the presented canvas itself may be discarded.
+    // WebGPU canvases can read back blank after presenting. Prefer retained
+    // history when available; direct readback is only a fallback.
     const srcGpu =
       (liveGpu as HTMLCanvasElement & { _lastFrameCanvas?: HTMLCanvasElement })
         ._lastFrameCanvas ?? liveGpu;
@@ -2911,11 +3193,13 @@ function renderFastWaterfallBase(
         ctx.drawImage(canvases.waterfallOverlay, 0, 0);
         ctx.restore();
       }
-      return cropCanvasVerticalInset(
-        liveCanvas,
-        Math.round(8 * (window.devicePixelRatio || 1)),
-        pool,
-      );
+      return preserveWaterfallEdges
+        ? liveCanvas
+        : cropCanvasVerticalInset(
+            liveCanvas,
+            Math.round(8 * (window.devicePixelRatio || 1)),
+            pool,
+          );
     }
   }
 
@@ -2940,13 +3224,18 @@ function composeFrequencyAxis(
   frequencyRange: { min: number; max: number },
   axisTheme: FrequencyAxisTheme,
   scratch: FastFrameScratch | null,
+  plotInsets: { left?: number; right?: number } = { left: 40, right: 40 },
 ): HTMLCanvasElement {
   const centerFrequencyHz = calculateCenterFrequency(frequencyRange);
+  const resolvedPlotInsets = {
+    left: plotInsets.left ?? 40,
+    right: plotInsets.right ?? 40,
+  };
   const axisOptions = {
     frequencyRange,
     centerFrequencyHz,
     detail: "dense" as const,
-    plotInsets: { left: 40, right: 40 },
+    plotInsets: resolvedPlotInsets,
     showBorder: false,
     tickDirection: "down" as const,
     theme: axisTheme,
@@ -2965,6 +3254,8 @@ function composeFrequencyAxis(
     frequencyRange.min,
     frequencyRange.max,
     centerFrequencyHz ?? "",
+    resolvedPlotInsets.left,
+    resolvedPlotInsets.right,
     axisTheme.background,
     axisTheme.center,
     axisTheme.label,
@@ -3003,11 +3294,7 @@ const FAST_RECORDING_MAX_MS = 30_000;
 const FAST_RECORDING_FRAME_RATE = 30;
 const FRAME_INTERVAL_MS = 1000 / FAST_RECORDING_FRAME_RATE;
 
-/**
- * On a HiDPI display the live canvas is often 3000+ device pixels wide. Both
- * the per-frame capture copy and the encoder scale with pixel count, so cap the
- * encoded size; the composite is still built at full resolution and downscaled.
- */
+/** Keep recorded composites at or below 1920 pixels wide, including rendering. */
 const FAST_RECORDING_MAX_ENCODE_WIDTH = 1920;
 /**
  * Ceiling on the fraction of wall-clock time the capture loop may spend on the
@@ -3128,10 +3415,17 @@ type FastRecordingOptions = {
   getActiveSignalArea?: () => string;
   getActiveSignalAreaBounds?: () => { min: number; max: number } | null;
   sourceName?: string;
+  metadata?: SnapshotMetadata;
   sdrSettingsLabel?: string;
   gain?: number;
   ppm?: number;
   fftSize?: number | string;
+  spectrogramType?: string;
+  waterfallScaleUnit?: string;
+  preserveWaterfallEdges?: boolean;
+  waterfallPlotInsets?: { left?: number; right?: number };
+  getSpectrogramType?: () => string | undefined;
+  getWaterfallScaleUnit?: () => string | undefined;
   getSdrSettingsLabel?: () => string | undefined;
   getSourceName?: () => string | undefined;
 };
@@ -3160,10 +3454,15 @@ export function pinFastRecordingOptions(
     sdrSettingsLabel:
       options.getSdrSettingsLabel?.() ?? options.sdrSettingsLabel,
     sourceName: options.getSourceName?.() ?? options.sourceName,
+    spectrogramType: options.getSpectrogramType?.() ?? options.spectrogramType,
+    waterfallScaleUnit:
+      options.getWaterfallScaleUnit?.() ?? options.waterfallScaleUnit,
     getActiveSignalArea: undefined,
     getActiveSignalAreaBounds: undefined,
     getSdrSettingsLabel: undefined,
     getSourceName: undefined,
+    getSpectrogramType: undefined,
+    getWaterfallScaleUnit: undefined,
   };
 }
 
@@ -3180,6 +3479,9 @@ function composeFastWaterfallWithDbAxis(
   requestedHeight: number,
   canvases: FastCanvases | null | undefined,
   theme: { background: string; grid: string; text: string },
+  scaleUnit?: string,
+  preserveWaterfallEdges = false,
+  plotInsets: { left?: number; right?: number } = { left: 40, right: 40 },
 ): HTMLCanvasElement {
   const dpr = window.devicePixelRatio || 1;
   const hasCapturedWaterfall = hasCapturedWaterfallData(snapshotData);
@@ -3189,15 +3491,16 @@ function composeFastWaterfallWithDbAxis(
     | undefined;
   const liveWaterfallSource =
     liveWaterfallCanvas?._lastFrameCanvas ?? liveWaterfallCanvas;
-  const liveInset = liveWaterfallSource
-    ? Math.max(
-        0,
-        Math.min(
-          Math.round(8 * dpr),
-          Math.floor(liveWaterfallSource.height / 2),
-        ),
-      )
-    : 0;
+  const liveInset =
+    liveWaterfallSource && !preserveWaterfallEdges
+      ? Math.max(
+          0,
+          Math.min(
+            Math.round(8 * dpr),
+            Math.floor(liveWaterfallSource.height / 2),
+          ),
+        )
+      : 0;
   const baseHeightBeforeCrop = liveWaterfallSource?.height ?? requestedHeight;
   const baseWaterfallHeight =
     liveWaterfallSource &&
@@ -3227,11 +3530,11 @@ function composeFastWaterfallWithDbAxis(
     waterfallCanvas,
     dbMin: snapshotData.dbMin,
     dbMax: snapshotData.dbMax,
-    unit: snapshotData.powerScale ?? "dB",
+    unit: scaleUnit ?? snapshotData.powerScale ?? "dB",
     devicePixelRatio: dpr,
     plotInsets: {
-      left: Math.round(40 * dpr),
-      right: Math.round(40 * dpr),
+      left: Math.round((plotInsets.left ?? 0) * dpr),
+      right: Math.round((plotInsets.right ?? 0) * dpr),
       top: statsRowHeight + waterfallAxisHeight,
     },
     uncroppedHeaderHeight: statsRowHeight,
@@ -3264,8 +3567,10 @@ export type FastRecordingSession = {
   scratch: FastFrameScratch;
 };
 
-/** Waveforms are consumed before this tick yields. Waterfall recordings also
- * need retained texture history because WebGPU may discard the presented canvas.
+/**
+ * Spectrum recording only needs the waveform. Waterfall recording also needs
+ * retained history: a WebGPU canvas may be discarded after presentation.
+ * Waveforms are consumed before this tick yields, so they need no copy.
  */
 const RECORDING_SNAPSHOT_DATA_OPTIONS = {
   includeWaterfall: false,
@@ -3280,9 +3585,9 @@ export function useSnapshot(
 ) {
   const appMode = useAppSelector((state) => state.theme.appMode);
   const dispatch = useAppDispatch();
-  const resolvedMode = useResolvedThemeMode(appMode);
+  const resolvedMode = useResolvedThemeMode(appMode ?? "dark");
   const staticThemeColors = THEME_TOKENS.colors[resolvedMode];
-  const styledTheme = useTheme() as Partial<AppStyledTheme> & {
+  const styledTheme = (useContext(ThemeContext) ?? {}) as Partial<AppStyledTheme> & {
     colors?: Partial<AppStyledTheme["colors"]>;
   };
 
@@ -3345,10 +3650,15 @@ export function useSnapshot(
         signalAreaBounds?: Record<string, { min: number; max: number }> | null;
         activeSignalAreaBounds?: { min: number; max: number } | null;
         sourceName?: string;
+        metadata?: SnapshotMetadata;
         sdrSettingsLabel?: string;
         gain?: number;
         ppm?: number;
         fftSize?: number | string;
+        spectrogramType?: string;
+        waterfallScaleUnit?: string;
+        preserveWaterfallEdges?: boolean;
+        waterfallPlotInsets?: { left?: number; right?: number };
         aspectRatio?: SnapshotAspectRatio;
         scratch?: FastFrameScratch | null;
       },
@@ -3400,6 +3710,9 @@ export function useSnapshot(
           grid: staticThemeColors.waterfallGrid,
           text: staticThemeColors.waterfallText,
         },
+        options?.waterfallScaleUnit,
+        options?.preserveWaterfallEdges,
+        options?.waterfallPlotInsets,
       );
     },
     [frequencyRange, staticThemeColors],
@@ -3576,23 +3889,30 @@ export function useSnapshot(
           : fmtTimestamp();
         const statsLines = options.showStats
           ? buildSnapshotStatsLines({
-              range: rangeToRender,
-              timestampLabel,
-              deviceName: options.sourceName,
-              channelName: options.activeSignalArea,
-              activeSignalAreaBounds: options.activeSignalAreaBounds,
-              signalAreaBounds: options.signalAreaBounds,
+              ...options.metadata,
+              frequency_range: [rangeToRender.min, rangeToRender.max],
+              timestamp_label: timestampLabel,
+              source_device:
+                options.metadata?.source_device || options.sourceName,
+              channel_name: options.activeSignalArea,
+              active_signal_area_bounds: options.activeSignalAreaBounds,
+              signal_area_bounds: options.signalAreaBounds,
               whole: options.whole,
-              hardwareSampleRateHz: data.hardwareSampleRateHz,
-              fftSize: data.fftSize,
-              fftWindow: data.fftWindow,
+              hardware_sample_rate_hz: data.hardwareSampleRateHz,
+              fft_size: data.fftSize,
+              fft_window: data.fftWindow,
               gain: options.gain,
               ppm: options.ppm,
-              gainLabel: options.sdrSettingsLabel,
-              modeLabel: options.modeLabel,
-              showGeolocation: options.showGeolocation ?? false,
-              geolocation: options.geolocation,
-              locationLabel: options.locationLabel,
+              gain_label: options.sdrSettingsLabel,
+              mode_label: options.modeLabel,
+              show_geolocation: options.showGeolocation ?? false,
+              geolocation: options.geolocation
+                ? {
+                    latitude: Number(options.geolocation.lat),
+                    longitude: Number(options.geolocation.lon),
+                  }
+                : undefined,
+              location_label: options.locationLabel,
             })
           : [];
 
@@ -3614,6 +3934,9 @@ export function useSnapshot(
             console.warn("[Snapshot] Geolocation failed:", err);
           }
         }
+
+        let videoScratch: FastFrameScratch | null = null;
+        let reusableVideoFrameCanvas: HTMLCanvasElement | null = null;
 
         const buildRenderState = (
           currentData: SnapshotData,
@@ -3671,22 +3994,24 @@ export function useSnapshot(
             : fmtTimestamp();
           const currentStatsLines = options.showStats
             ? buildSnapshotStatsLines({
-                range: currentRange,
-                timestampLabel: currentTimestampLabel,
-                deviceName: options.sourceName,
-                channelName: options.activeSignalArea,
-                activeSignalAreaBounds: options.activeSignalAreaBounds,
-                signalAreaBounds: options.signalAreaBounds,
+                ...options.metadata,
+                frequency_range: [currentRange.min, currentRange.max],
+                timestamp_label: currentTimestampLabel,
+                source_device:
+                  options.metadata?.source_device || options.sourceName,
+                channel_name: options.activeSignalArea,
+                active_signal_area_bounds: options.activeSignalAreaBounds,
+                signal_area_bounds: options.signalAreaBounds,
                 whole: options.whole,
-                hardwareSampleRateHz: currentData.hardwareSampleRateHz,
-                fftSize: currentData.fftSize,
-                fftWindow: currentData.fftWindow,
+                hardware_sample_rate_hz: currentData.hardwareSampleRateHz,
+                fft_size: currentData.fftSize,
+                fft_window: currentData.fftWindow,
                 gain: options.gain,
                 ppm: options.ppm,
-                gainLabel: options.sdrSettingsLabel,
-                modeLabel: options.modeLabel,
-                showGeolocation: false,
-                locationLabel: options.locationLabel,
+                gain_label: options.sdrSettingsLabel,
+                mode_label: options.modeLabel,
+                show_geolocation: false,
+                location_label: options.locationLabel,
               })
             : [];
 
@@ -3721,10 +4046,20 @@ export function useSnapshot(
           const frameSegments = wholeChannelSegments?.length
             ? wholeChannelSegments
             : options.wholeChannelSegments;
+          const liveVideoSourceCanvases =
+            !options.whole
+              ? (options.getVideoSourceCanvases?.() ?? null)
+              : null;
+          const liveWaterfallCanvases = liveVideoSourceCanvases
+            ? {
+                waterfallGpu: liveVideoSourceCanvases.waterfall ?? null,
+                waterfallOverlay: null,
+              }
+            : null;
           const liveSpectrumSourceCanvases =
             !options.whole &&
             (!options.aspectRatio || options.aspectRatio === "default")
-              ? (options.getVideoSourceCanvases?.() ?? null)
+              ? liveVideoSourceCanvases
               : null;
           const liveSpectrumCanvas =
             liveSpectrumSourceCanvases?.spectrum ?? null;
@@ -3770,12 +4105,31 @@ export function useSnapshot(
             }
           }
 
+          // Render at the encoded width so trace, axis and waterfall work all
+          // scale with the output instead of building a full HiDPI frame first.
+          const encodeSize = getRecordingEncodeSize(targetFrameW, targetFrameH);
+          const outputScale = encodeSize.width / targetFrameW;
+          targetFrameW = encodeSize.width;
+          targetFrameH = encodeSize.height;
+          targetSpectrumH = Math.max(
+            1,
+            Math.round(targetSpectrumH * outputScale),
+          );
+          targetWaterfallH = options.showWaterfall
+            ? Math.max(1, targetFrameH - targetSpectrumH)
+            : 0;
+          if (!options.showWaterfall) targetSpectrumH = targetFrameH;
+
+          videoScratch ??= createFastFrameScratch();
+          const recordingPool = videoScratch.pool;
+
           const statsRow = options.showStats
-            ? renderStatsRowCanvas(
+            ? renderReusableStatsRow(
                 currentStatsLines,
                 targetFrameW,
                 theme,
                 options.aspectRatio,
+                videoScratch,
               )
             : null;
           if (statsRow) {
@@ -3798,6 +4152,7 @@ export function useSnapshot(
                   true,
                   options.activeSignalAreaBounds ?? null,
                   options.activeSignalArea,
+                  recordingPool,
                 )
               : null;
           const currentWholeWaterfallCanvas =
@@ -3808,74 +4163,80 @@ export function useSnapshot(
                   targetFrameW,
                   targetWaterfallH,
                   waterfallBg,
+                  recordingPool,
                 )
               : null;
 
-          const frameCanvas = document.createElement("canvas");
-          frameCanvas.width = targetFrameW;
-          frameCanvas.height = targetFrameH;
+          if (
+            !reusableVideoFrameCanvas ||
+            reusableVideoFrameCanvas.width !== targetFrameW ||
+            reusableVideoFrameCanvas.height !== targetFrameH
+          ) {
+            reusableVideoFrameCanvas = document.createElement("canvas");
+            reusableVideoFrameCanvas.width = targetFrameW;
+            reusableVideoFrameCanvas.height = targetFrameH;
+          }
+          const frameCanvas = reusableVideoFrameCanvas;
           const frameCtx = frameCanvas.getContext("2d");
           if (!frameCtx)
             throw new Error("Unable to initialize the snapshot frame canvas.");
+          frameCtx.setTransform(1, 0, 0, 1, 0, 0);
+          frameCtx.clearRect(0, 0, targetFrameW, targetFrameH);
           frameCtx.fillStyle = theme.bg;
           frameCtx.fillRect(0, 0, targetFrameW, targetFrameH);
           frameCtx.imageSmoothingEnabled = false;
 
-          // For whole channel, use the already-rendered canvases at target dimensions
-          let spectrumCanvas: HTMLCanvasElement;
+          // Cache the static spectrum chrome between live recording frames;
+          // only the trace path is redrawn while frequency geometry is stable.
           if (currentWholeSpectrumCanvas) {
-            spectrumCanvas = currentWholeSpectrumCanvas;
+            frameCtx.drawImage(
+              currentWholeSpectrumCanvas,
+              0,
+              0,
+              targetFrameW,
+              targetSpectrumH,
+            );
           } else {
-            spectrumCanvas =
-              buildLiveSpectrumSnapshotCanvas(
-                liveSpectrumSourceCanvases,
-                { ...currentData, waveform: currentWaveform },
-                currentRange,
-                options.showGrid,
-                currentCaptureRange,
-                currentStatsLines,
-                currentWaveform,
+            renderLayeredSpectrumFrame(
+              {
+                data: { ...currentData, waveform: currentWaveform },
+                frequencyRange: currentRange,
+                showGrid: options.showGrid,
+                pixelWidth: targetFrameW,
+                pixelHeight: targetSpectrumH,
+                fullCaptureRange: currentCaptureRange,
+                waveform: currentWaveform,
                 theme,
-                options.activeSignalAreaBounds ?? null,
-                options.activeSignalArea,
-              ) ??
-              renderSpectrumSnapshotCanvas(
-                { ...currentData, waveform: currentWaveform },
-                currentRange,
-                options.showGrid,
-                targetFrameW,
-                targetSpectrumH,
-                currentCaptureRange,
-                currentStatsLines,
-                currentWaveform,
-                theme,
-                undefined,
-                false,
-                false,
-                options.activeSignalAreaBounds ?? null,
-                options.activeSignalArea,
-              );
+                crispTrace: false,
+                forceTraceSteps: false,
+                activeSignalAreaBounds: options.activeSignalAreaBounds ?? null,
+                activeSignalAreaLabel: options.activeSignalArea,
+              },
+              recordingPool,
+              videoScratch!.spectrumLayers,
+              frameCtx,
+            );
           }
-          frameCtx.drawImage(
-            spectrumCanvas,
-            0,
-            0,
-            targetFrameW,
-            targetSpectrumH,
-          );
 
           if (options.showWaterfall) {
             let waterfallCanvas: HTMLCanvasElement | null = null;
             if (currentWholeWaterfallCanvas) {
               waterfallCanvas = currentWholeWaterfallCanvas;
             } else {
-              waterfallCanvas = renderWaterfallSnapshotCanvas(
+              waterfallCanvas = renderFastWaterfallBase(
+                currentData,
+                targetFrameW,
+                targetWaterfallH,
+                liveWaterfallCanvases,
+                recordingPool,
+              ) ?? renderWaterfallSnapshotCanvas(
                 currentData,
                 targetFrameW,
                 targetWaterfallH,
                 {
                   waterfallBg,
                   marginY: 0,
+                  pool: recordingPool,
                 },
               );
             }
@@ -4047,7 +4408,7 @@ export function useSnapshot(
                 options.activeSignalAreaBounds ?? null,
                 options.activeSignalArea,
               );
-              // Inline the spectrum parts so the composed root has a single
+                  // Inline the spectrum parts so the composed root has a single
               // <svg> element; sections after a nested </svg> are dropped
               // by sanitization.
               spectrumSvg =
@@ -4273,7 +4634,7 @@ export function useSnapshot(
                     options.activeSignalAreaBounds ?? null,
                     options.activeSignalArea,
                   );
-                  // Inline the spectrum parts so the composed root has a single
+              // Inline the spectrum parts so the composed root has a single
               // <svg> element; sections after a nested </svg> are dropped
               // by sanitization.
               spectrumSvg =
@@ -4358,35 +4719,39 @@ export function useSnapshot(
             );
 
             if (options.whole && options.getWholeChannelSegmentFrames) {
-              const recordedSegmentFrames: WholeChannelSnapshotSegment[][] = [];
-              const expectedFrames = normalizeSnapshotVideoFrameRate(
-                options.videoFrameRate,
-              );
-              const maxIterations = expectedFrames * 2;
-              let iterationCount = 0;
-
-              for await (const wholeChannelFrameSegments of options.getWholeChannelSegmentFrames()) {
-                iterationCount++;
-                if (iterationCount > maxIterations) {
-                  break;
-                }
-                if (!wholeChannelFrameSegments.length) {
-                  continue;
-                }
-                recordedSegmentFrames.push(wholeChannelFrameSegments);
-                if (recordedSegmentFrames.length >= expectedFrames) {
-                  break;
-                }
+              const expectedFrames = videoFrameRate;
+              let renderedFrames = 0;
+              const renderedFrameStream = (async function* () {
+                for await (const wholeChannelFrameSegments of options.getWholeChannelSegmentFrames!(
+                  videoFrameRate,
+                )) {
+                  if (!wholeChannelFrameSegments.length) continue;
+                  renderedFrames += 1;
+                  dispatch(
+                    setSnapshotProgress({
+                      stage: "encoding",
+                      message: `Rendering stitched frame ${renderedFrames} of ${expectedFrames}`,
+                      current: renderedFrames,
+                      total: expectedFrames,
+                    }),
+                  );
+                  yield await renderVideoFrameCanvas(
+                    wholeChannelFrameSegments[0].data,
+                    wholeChannelFrameSegments,
+                  );
               }
 
-              if (
-                !recordedSegmentFrames.length &&
-                options.wholeChannelSegments?.length
-              ) {
-                recordedSegmentFrames.push(options.wholeChannelSegments);
+              if (!renderedFrames && options.wholeChannelSegments?.length) {
+                renderedFrames = 1;
+                yield await renderVideoFrameCanvas(
+                  options.wholeChannelSegments[0].data,
+                  options.wholeChannelSegments,
+                );
               }
-
-              if (!recordedSegmentFrames.length) {
+              })();
+              const frameIterator = renderedFrameStream[Symbol.asyncIterator]();
+              const firstFrame = await frameIterator.next();
+              if (firstFrame.done) {
                 dispatch(
                   setSnapshotProgress({
                     stage: "error",
@@ -4400,38 +4765,22 @@ export function useSnapshot(
                 );
               }
 
-              const renderedFrames: HTMLCanvasElement[] = [];
-              for (const wholeChannelFrameSegments of recordedSegmentFrames) {
-                dispatch(
-                  setSnapshotProgress({
-                    stage: "encoding",
-                    message: `Rendering stitched frame ${renderedFrames.length + 1} of ${recordedSegmentFrames.length}`,
-                    current: renderedFrames.length + 1,
-                    total: recordedSegmentFrames.length,
-                  }),
-                );
-                renderedFrames.push(
-                  await renderVideoFrameCanvas(
-                    wholeChannelFrameSegments[0].data,
-                    wholeChannelFrameSegments,
-                  ),
-                );
-              }
-
-              dispatch(
-                setSnapshotProgress({
-                  stage: "encoding",
-                  message: `Encoding ${renderedFrames.length} frames`,
-                  current: renderedFrames.length,
-                  total: renderedFrames.length,
-                }),
-              );
-              await recordCanvasFramesToVideo(
-                renderedFrames,
+              await recordSnapshotFrameIteratorToVideo(
+                firstFrame.value,
+                frameIterator,
                 baseFilename,
                 options.format,
                 videoFrameRate,
-              );
+                (frameNumber) =>
+                  dispatch(
+                    setSnapshotProgress({
+                      stage: "encoding",
+                      message: `Encoding stitched frame ${frameNumber} of ${expectedFrames}`,
+                      current: frameNumber,
+                      total: expectedFrames,
+                    }),
+                  ),
+                );
               dispatch(
                 setSnapshotProgress({
                   stage: "done",
@@ -4482,6 +4831,11 @@ export function useSnapshot(
             window.setTimeout(() => dispatch(clearSnapshotProgress()), 1200);
             return;
           } finally {
+            if (videoScratch) {
+              disposeFastFrameScratch(videoScratch);
+              videoScratch = null;
+            }
+            reusableVideoFrameCanvas = null;
             if (restoreRecordingState) {
               await restoreRecordingState();
             }
@@ -4733,7 +5087,11 @@ export function useSnapshot(
       const pinnedOptions = pinFastRecordingOptions(options ?? {});
 
       const theme = buildSnapshotTheme(true);
-      const dimensions = getCanvasDimensions();
+      const sourceDimensions = getCanvasDimensions();
+      const dimensions = getRecordingEncodeSize(
+        sourceDimensions.width,
+        sourceDimensions.height,
+      );
       const initialCanvases = getCanvases();
       const scratch = createFastFrameScratch();
 
@@ -4760,6 +5118,10 @@ export function useSnapshot(
           gain: pinnedOptions.gain,
           ppm: pinnedOptions.ppm,
           fftSize: minFftSize || undefined,
+          spectrogramType: pinnedOptions.spectrogramType,
+          waterfallScaleUnit: pinnedOptions.waterfallScaleUnit,
+          preserveWaterfallEdges: pinnedOptions.preserveWaterfallEdges,
+          waterfallPlotInsets: pinnedOptions.waterfallPlotInsets,
           scratch,
         },
       );
@@ -4904,6 +5266,10 @@ export function useSnapshot(
                 gain: pinnedOptions.gain,
                 ppm: pinnedOptions.ppm,
                 fftSize: fftSizeToReport,
+                spectrogramType: pinnedOptions.spectrogramType,
+                waterfallScaleUnit: pinnedOptions.waterfallScaleUnit,
+                preserveWaterfallEdges: pinnedOptions.preserveWaterfallEdges,
+                waterfallPlotInsets: pinnedOptions.waterfallPlotInsets,
                 scratch,
               },
             ),
@@ -5021,10 +5387,16 @@ export function useSnapshot(
         signalAreaBounds?: Record<string, { min: number; max: number }> | null;
         activeSignalAreaBounds?: { min: number; max: number } | null;
         sourceName?: string;
+        metadata?: SnapshotMetadata;
         sdrSettingsLabel?: string;
         gain?: number;
         ppm?: number;
         fftSize?: number | string;
+        spectrogramType?: string;
+        waterfallScaleUnit?: string;
+        preserveWaterfallEdges?: boolean;
+        waterfallPlotInsets?: { left?: number; right?: number };
+        filenamePrefix?: string;
         aspectRatio?: SnapshotAspectRatio;
       },
     ) => {
@@ -5078,11 +5450,17 @@ export function useSnapshot(
             grid: staticThemeColors.waterfallGrid,
             text: staticThemeColors.waterfallText,
           },
+          options?.waterfallScaleUnit,
+          options?.preserveWaterfallEdges,
+          options?.waterfallPlotInsets,
         );
       };
 
       const filenamePrefix =
-        target === "spectrum" ? "fast-fft-snapshot" : "fast-waterfall-snapshot";
+        options?.filenamePrefix ??
+        (target === "spectrum"
+          ? "fast-fft-snapshot"
+          : "fast-waterfall-snapshot");
 
       await handleSnapshot({
         whole: false,

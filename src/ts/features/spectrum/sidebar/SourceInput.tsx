@@ -1,4 +1,5 @@
-import React, { useRef, useEffect } from "react";
+import React, { useRef, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import styled from "styled-components";
 import { Loader2 } from "lucide-react";
 import type { SourceMode } from "@n-apt/spectrum/hooks/useSpectrumStore";
@@ -182,6 +183,108 @@ const DevicePillMeta = styled.div`
   white-space: normal;
   line-height: 1.3;
 `;
+
+const GuardNoticeButton = styled.button<{ $active?: boolean }>`
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: ${({ theme, $active }) =>
+    $active ? (theme.success ?? theme.primary) : theme.warning};
+  font: inherit;
+  font-size: 9px;
+  line-height: 1.25;
+  text-align: left;
+  cursor: ${({ $active }) => ($active ? "default" : "pointer")};
+  text-decoration: ${({ $active }) => ($active ? "none" : "underline")};
+`;
+
+const GuardModalBackdrop = styled.div`
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(0, 0, 0, 0.68);
+`;
+
+const GuardModal = styled.div`
+  width: min(520px, 100%);
+  max-height: min(80vh, 700px);
+  overflow: auto;
+  padding: 20px;
+  border: 1px solid ${({ theme }) => theme.borderHover};
+  border-radius: 14px;
+  background: ${({ theme }) => theme.surface};
+  color: ${({ theme }) => theme.textPrimary};
+  box-shadow: 0 20px 70px rgba(0, 0, 0, 0.45);
+  font-family: ${({ theme }) => theme.typography.mono};
+  font-size: 12px;
+  line-height: 1.5;
+
+  h2 {
+    margin: 0 0 10px;
+    font-family: ${({ theme }) => theme.typography.sans};
+    font-size: 17px;
+  }
+
+  p,
+  ol {
+    margin: 10px 0;
+  }
+
+  ol {
+    padding-left: 24px;
+    list-style-position: outside;
+  }
+
+  li {
+    padding-left: 4px;
+    margin: 0 0 8px;
+  }
+
+  a {
+    color: ${({ theme }) => theme.primary};
+  }
+`;
+
+const GuardModalFooter = styled.div`
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 16px;
+`;
+
+const GuardModalCloseButton = styled.button`
+  padding: 7px 12px;
+  border: 1px solid ${({ theme }) => theme.borderHover};
+  border-radius: 8px;
+  background: ${({ theme }) => theme.surface};
+  color: ${({ theme }) => theme.textPrimary};
+  font: inherit;
+  cursor: pointer;
+`;
+
+type TxUnderrunGuard = {
+  state: string;
+  usb_api_version?: number;
+  threshold_bytes?: number;
+  shortfalls?: number;
+  longest_shortfall_bytes?: number;
+  message?: string;
+};
+
+type TxStreamRecoveryFailure = {
+  failure_kind: string;
+  message: string;
+};
+
+const formatUsbApiVersion = (version?: number) =>
+  version === undefined
+    ? "unknown"
+    : `${(version >> 8).toString(16)}.${(version & 0xff)
+        .toString(16)
+        .padStart(2, "0")}`;
 
 const DeviceStatusDot = styled.span<{
   $active?: boolean;
@@ -367,9 +470,12 @@ interface SourceInputProps {
     duplex_mode?: string | null;
     active_duplex_mode?: string | null;
     active_duplex_modes?: string[] | null;
+    tx_underrun_guard?: TxUnderrunGuard | null;
+    tx_stream_recovery?: TxStreamRecoveryFailure | null;
     summary?: string;
     status?: {
       color?: string;
+      failed?: boolean;
       label?: string;
       paused?: boolean;
       loading?: boolean;
@@ -427,6 +533,20 @@ export const SourceInput: React.FC<SourceInputProps> = ({
   txBindingSourceId,
   txPreviewSourceId,
 }) => {
+  const [guardHelp, setGuardHelp] = useState<
+    | {
+        kind: "underrun_guard";
+        deviceName: string;
+        status: TxUnderrunGuard;
+      }
+    | {
+        kind: "stream_recovery";
+        deviceName: string;
+        status: TxStreamRecoveryFailure;
+        guardStatus?: TxUnderrunGuard | null;
+      }
+    | null
+  >(null);
   const fileSelectionActive = sourceMode === "file";
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [transmittingDotOn, setTransmittingDotOn] = React.useState(true);
@@ -583,6 +703,17 @@ export const SourceInput: React.FC<SourceInputProps> = ({
       txBindingSourceId,
       txPreviewSourceId,
     }).isTxMode;
+  const isDeviceInTxMode = (device: (typeof sourceDevices)[number]) => {
+    const statusLabel = getStatusLabel(device.status).toLowerCase();
+    if (
+      isRxActiveStatus(device) ||
+      statusLabel === "paused" ||
+      device.active_duplex_mode?.toLowerCase() === "rx"
+    ) {
+      return false;
+    }
+    return isTxModeDevice(device);
+  };
   const isTransmittingDevice = (device: (typeof sourceDevices)[number]) =>
     getStatusLabel(device.status).toLowerCase() === "transmitting";
   const transmittingDevice = sourceDevices.find(isTransmittingDevice) ?? null;
@@ -758,6 +889,33 @@ export const SourceInput: React.FC<SourceInputProps> = ({
             const showDeviceSpaceHint =
               isOnscreenStreaming &&
               (actionLabel === "Resume" || actionLabel === "Pause");
+            const guardStatus = device.tx_underrun_guard;
+            const guardHasShortfalls = (guardStatus?.shortfalls ?? 0) > 0;
+            const guardUnavailable =
+              !!guardStatus &&
+              ![
+                "available",
+                "active",
+                "start_failed",
+                "recovery_failed",
+              ].includes(guardStatus.state);
+            const guardNotice = guardUnavailable
+              ? "TX underrun protection unavailable · open diagnostics"
+              : guardHasShortfalls
+                ? `TX underrun guard reported ${guardStatus?.shortfalls} shortfalls · open diagnostics`
+                : null;
+            const recoveryFailure = device.tx_stream_recovery;
+            const deviceFailed =
+              device.status?.failed ||
+              device.status?.label?.toLowerCase() === "error" ||
+              !!recoveryFailure;
+            const recoveryNotice = recoveryFailure
+              ? recoveryFailure.failure_kind === "device_disconnected"
+                ? "HackRF disconnected during TX · open diagnostics"
+                : recoveryFailure.failure_kind === "device_presence_unverified"
+                  ? "TX recovery failed · device status unknown"
+                  : "TX stream recovery failed · open diagnostics"
+              : null;
 
             return (
               <DevicePill
@@ -776,19 +934,22 @@ export const SourceInput: React.FC<SourceInputProps> = ({
                 title={`Switch to ${device.name}`}
               >
                 <DeviceStatusDot
+                  aria-label={deviceFailed ? `${device.name} stream error` : undefined}
                   $active={isOnscreenStreaming}
                   $loading={device.status?.loading}
                   $blink={
-                    device.id === transmittingDeviceId
+                    !deviceFailed && device.id === transmittingDeviceId
                       ? transmittingDotOn
                       : true
                   }
                   style={
-                    device.status?.color
-                      ? { backgroundColor: device.status.color }
-                      : undefined
+                    deviceFailed
+                      ? { backgroundColor: "#ef4444" }
+                      : device.status?.color
+                        ? { backgroundColor: device.status.color }
+                        : undefined
                   }
-                  aria-hidden="true"
+                  aria-hidden={deviceFailed ? undefined : true}
                 />
                 <DevicePillMain $opacity={fileModeOpacity}>
                   <DevicePillName>{device.name}</DevicePillName>
@@ -807,6 +968,59 @@ export const SourceInput: React.FC<SourceInputProps> = ({
                       ? ` · ${formatDuplexMode(device.duplex_mode)}`
                       : ""}
                   </DevicePillMeta>
+                  {guardStatus && guardNotice && isDeviceInTxMode(device) ? (
+                    <GuardNoticeButton
+                      type="button"
+                      $active={false}
+                      aria-label={
+                        guardUnavailable
+                          ? "HackRF TX underrun protection unavailable. Open diagnostics."
+                          : `HackRF TX underrun guard reported ${guardStatus.shortfalls} shortfalls. Open diagnostics.`
+                      }
+                      title={guardStatus.message ?? guardNotice}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setGuardHelp({
+                          kind: "underrun_guard",
+                          deviceName: device.name,
+                          status: guardStatus,
+                        });
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.stopPropagation();
+                        }
+                      }}
+                    >
+                      {guardNotice}
+                    </GuardNoticeButton>
+                  ) : null}
+                  {recoveryFailure &&
+                  recoveryNotice &&
+                  isDeviceInTxMode(device) ? (
+                    <GuardNoticeButton
+                      type="button"
+                      $active={false}
+                      aria-label={`HackRF TX stream error: ${recoveryNotice}`}
+                      title={recoveryFailure.message}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setGuardHelp({
+                          kind: "stream_recovery",
+                          deviceName: device.name,
+                          status: recoveryFailure,
+                          guardStatus,
+                        });
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.stopPropagation();
+                        }
+                      }}
+                    >
+                      {recoveryNotice}
+                    </GuardNoticeButton>
+                  ) : null}
                 </DevicePillMain>
                 <DeviceActions>
                   {device.status?.loading ? (
@@ -878,14 +1092,10 @@ export const SourceInput: React.FC<SourceInputProps> = ({
                         onToggleDeviceRxPause(device.id);
                       }}
                       title={
-                        isHalfDuplexRxActive(device)
-                          ? "Pause Rx"
-                          : "Resume Rx"
+                        isHalfDuplexRxActive(device) ? "Pause Rx" : "Resume Rx"
                       }
                     >
-                      {isHalfDuplexRxActive(device)
-                        ? "Pause Rx"
-                        : "Resume Rx"}
+                      {isHalfDuplexRxActive(device) ? "Pause Rx" : "Resume Rx"}
                       {isOnscreenStreaming && <ActionHint>[Space]</ActionHint>}
                     </DeviceActionButton>
                   ) : !isHalfDuplex &&
@@ -944,8 +1154,7 @@ export const SourceInput: React.FC<SourceInputProps> = ({
                       </DeviceActionButton>
                     )
                   ) : null}
-                  {isHalfDuplex &&
-                  onToggleDeviceTxMode ? (
+                  {isHalfDuplex && onToggleDeviceTxMode ? (
                     <TxModeActionButton
                       type="button"
                       aria-label={txActionLabel}
@@ -1073,6 +1282,132 @@ export const SourceInput: React.FC<SourceInputProps> = ({
           ) : null}
         </DevicePills>
       </DevicePicker>
+      {guardHelp && typeof document !== "undefined"
+        ? createPortal(
+            <GuardModalBackdrop
+              role="presentation"
+              onClick={() => setGuardHelp(null)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") setGuardHelp(null);
+              }}
+            >
+              <GuardModal
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="hackrf-underrun-title"
+                tabIndex={-1}
+                onClick={(event) => event.stopPropagation()}
+              >
+                <h2 id="hackrf-underrun-title">
+                  {guardHelp.deviceName} TX{" "}
+                  {guardHelp.kind === "underrun_guard"
+                    ? "underrun protection"
+                    : "stream recovery"}
+                </h2>
+                {guardHelp.kind === "underrun_guard" ? (
+                  <>
+                    <p>
+                      {guardHelp.status.message ??
+                        (guardHelp.status.shortfalls !== undefined &&
+                        guardHelp.status.shortfalls > 0
+                          ? `The guard reported ${guardHelp.status.shortfalls} underrun shortfalls. This indicates a TX data-flow interruption; it does not mean the guard configuration itself failed.`
+                          : "The underrun guard could not be enabled. This is a protection configuration or compatibility failure.")}
+                    </p>
+                    <p>
+                      Device USB API:{" "}
+                      {formatUsbApiVersion(guardHelp.status.usb_api_version)}
+                      {" · Required: 1.06 or newer"}
+                    </p>
+                    {guardHelp.status.threshold_bytes !== undefined ? (
+                      <p>
+                        Active limit:{" "}
+                        {guardHelp.status.threshold_bytes.toLocaleString()}{" "}
+                        bytes
+                        {" (100 ms at the configured sample rate)"}
+                      </p>
+                    ) : null}
+                    {guardHelp.status.shortfalls !== undefined ? (
+                      <p>
+                        Reported shortfalls: {guardHelp.status.shortfalls}
+                        {guardHelp.status.longest_shortfall_bytes !== undefined
+                          ? ` · Longest: ${guardHelp.status.longest_shortfall_bytes} bytes`
+                          : ""}
+                      </p>
+                    ) : null}
+                    <p>To address this protection failure:</p>
+                    <ol>
+                      <li>
+                        Update the host libhackrf and HackRF tools to a matching
+                        current release, then restart N-APT so it loads the
+                        updated library.
+                      </li>
+                      <li>
+                        If the device API is older than 1.06, install the
+                        matching firmware using the normal <code>.bin</code>
+                        update procedure, then confirm it with{" "}
+                        <code>hackrf_info</code>. DFU recovery is for damaged
+                        firmware that will not boot.
+                      </li>
+                    </ol>
+                    <p>
+                      <a
+                        href="https://hackrf.readthedocs.io/en/stable/updating_firmware.html"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Official HackRF firmware update instructions
+                      </a>
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p>
+                      {guardHelp.status.failure_kind === "device_disconnected"
+                        ? "USB inventory confirms the selected HackRF was disconnected when recovery failed."
+                        : guardHelp.status.failure_kind ===
+                            "device_presence_unverified"
+                          ? "TX recovery failed, but the USB inventory could not confirm whether the HackRF disconnected."
+                          : "The HackRF was still visible in USB inventory, but its TX stream could not be recovered."}
+                    </p>
+                    <p>{guardHelp.status.message}</p>
+                    <p>
+                      This is a TX stream or device connection failure. It does
+                      not mean the underrun protection itself failed.
+                    </p>
+                    {guardHelp.guardStatus ? (
+                      <p>
+                        Underrun protection status:{" "}
+                        <strong>{guardHelp.guardStatus.state}</strong>
+                        {guardHelp.guardStatus.shortfalls !== undefined
+                          ? ` · Reported shortfalls: ${guardHelp.guardStatus.shortfalls}`
+                          : ""}
+                      </p>
+                    ) : null}
+                    <p>Check the device and USB path before restarting TX:</p>
+                    <ol>
+                      <li>
+                        Confirm the HackRF is still connected and powered.
+                      </li>
+                      <li>
+                        Check the USB cable, port, and host USB load, then
+                        restart the SDR if the device is present.
+                      </li>
+                    </ol>
+                  </>
+                )}
+                <GuardModalFooter>
+                  <GuardModalCloseButton
+                    type="button"
+                    onClick={() => setGuardHelp(null)}
+                  >
+                    Close
+                  </GuardModalCloseButton>
+                </GuardModalFooter>
+              </GuardModal>
+            </GuardModalBackdrop>,
+            document.body,
+          )
+        : null}
     </SourceInputWrapper>
   );
 };

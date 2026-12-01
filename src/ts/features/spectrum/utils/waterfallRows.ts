@@ -2,6 +2,13 @@ import { extendSpectrumBelowZero } from "@n-apt/math/basebandMirror";
 
 export const DEFAULT_WATERFALL_FLOOR_DB = -200;
 
+/** Match the GPU texture's empty dB rows when persisting history. */
+export function createEmptyWaterfallSnapshot(byteLength: number): Uint8Array {
+  const data = new Float32Array(byteLength / Float32Array.BYTES_PER_ELEMENT);
+  data.fill(DEFAULT_WATERFALL_FLOOR_DB);
+  return new Uint8Array(data.buffer);
+}
+
 export function forEachRepackedWaterfallRow(
   prevH: number,
   needH: number,

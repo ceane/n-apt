@@ -831,7 +831,9 @@ export async function exportNativeTrainingCaptureV6(
     fft_size: capture.config.fftSize,
     configured_fft_size: capture.config.configuredFftSize,
     fft_window: capture.config.window,
-    frame_rate: capture.config.configuredFrameRateHz,
+    ...(capture.config.configuredFrameRateHz === null
+      ? {}
+      : { frame_rate: capture.config.configuredFrameRateHz }),
     duration_s: sampleOffset / capture.config.sampleRateHz,
     sample_count: sampleOffset,
     frame_count: capture.frames.length,

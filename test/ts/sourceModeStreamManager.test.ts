@@ -313,7 +313,7 @@ describe("SourceModeStreamManager", () => {
     expect(secondSubscription.deliveryPolicy).toBe("lossless");
   });
 
-  it("retains latest delivery when options change before subscription acknowledgement", async () => {
+  it("updates options before acknowledgement without resubscribing", async () => {
     const { factory, transports } = createTransportFactory();
     const manager = createSourceModeStreamManager({ transportFactory: factory });
     const key: StreamKey = { sourceId: "mock-tx", mode: "tx" };
@@ -331,10 +331,19 @@ describe("SourceModeStreamManager", () => {
       centerFrequencyHz: 101_000_000,
     });
 
-    expect(transports[0].sent[transports[0].sent.length - 1]).toEqual(
+    expect(
+      transports[0].sent.filter((message) => message.type === "stream_subscribe"),
+    ).toHaveLength(1);
+    expect(transports[0].sent[0]).toEqual(
       expect.objectContaining({
         type: "stream_subscribe",
         deliveryPolicy: "latest",
+      }),
+    );
+    expect(transports[0].sent[1]).toEqual(
+      expect.objectContaining({
+        type: "stream_update_options",
+        scope: "device",
         options: expect.objectContaining({ centerFrequencyHz: 101_000_000 }),
       }),
     );
@@ -450,6 +459,21 @@ describe("SourceModeStreamManager", () => {
 
     firstSubscription.setPaused(false);
     expect(transports[0].sent).toContainEqual(
+      expect.objectContaining({ type: "stream_set_paused", paused: false }),
+    );
+  });
+
+  it("resumes a retained paused stream when a playing subscriber returns", async () => {
+    const { factory, transports } = createTransportFactory();
+    const manager = createSourceModeStreamManager({ transportFactory: factory });
+    const key: StreamKey = { sourceId: "rtl-sdr", mode: "rx" };
+    const first = await manager.subscribe(key, rxOptions(), () => {}, { paused: true });
+    first.unsubscribe();
+
+    await manager.subscribe(key, rxOptions(), () => {});
+
+    expect(transports).toHaveLength(1);
+    expect(transports[0].sent[transports[0].sent.length - 1]).toEqual(
       expect.objectContaining({ type: "stream_set_paused", paused: false }),
     );
   });
@@ -722,8 +746,14 @@ describe("SourceModeStreamManager", () => {
 
     await subscription.updateOptions(rxOptions(101_000_000));
 
-    expect(transports[0].sent).not.toContainEqual(
-      expect.objectContaining({ type: "stream_update_options" }),
+    expect(
+      transports[0].sent.filter((message) => message.type === "stream_subscribe"),
+    ).toHaveLength(1);
+    expect(transports[0].sent).toContainEqual(
+      expect.objectContaining({
+        type: "stream_update_options",
+        options: expect.objectContaining({ centerFrequencyHz: 101_000_000 }),
+      }),
     );
     expect(subscription.effectiveOptions).toEqual(
       expect.objectContaining({ centerFrequencyHz: 101_000_000 }),

@@ -1,4 +1,4 @@
-import { decryptPayloadBytes } from "@n-apt/crypto/webcrypto";
+import { decryptPayloadBytes, decryptBinaryPayload } from "@n-apt/crypto/webcrypto";
 import type { IqRawFrameV2 } from "@n-apt/consts/schemas/websocket";
 import {
   type StreamEvent,
@@ -8,6 +8,10 @@ import {
   type StreamTransport,
 } from "./sourceModeStreamManager";
 import type { StreamDeliveryPolicy } from "./streamContract";
+import { browserPipelineMetrics } from "@n-apt/app/infrastructure/performance/pipelineMetrics";
+
+type FrameIngressTiming = { receivedAt: number | null; wireBytes: number };
+const frameIngressTimings = new WeakMap<object, FrameIngressTiming>();
 
 type StreamInboundItem =
   | {
@@ -33,6 +37,7 @@ type StreamConnection = {
   inboundItemInFlight: boolean;
   losslessLagReported: boolean;
   minimumOptionsRevision: number;
+  generation: number;
 };
 
 type MultiplexedStreamTransportOptions = {
@@ -104,7 +109,11 @@ export const makeFrame = async (
   const sourceId =
     typeof message.sourceId === "string" ? message.sourceId.trim() : "";
   if (!sourceId) throw new Error("Invalid live stream source identity");
-  const mode = message.mode === "tx" ? "tx" : "rx";
+  const mode = message.mode;
+  if (mode !== "tx" && mode !== "rx") throw new Error("Invalid live stream mode");
+  if (mode === "rx" && message.isTxPreview === true) {
+    throw new Error("Tx preview received on an Rx stream");
+  }
   // Garbage numeric fields must never flow NaN/Infinity into the frame — the
   // stream manager's epoch/revision/sequence gating relies on finite numbers.
   const sequence = requiredNonnegativeSafeInteger(message.sequence, "sequence");
@@ -114,34 +123,33 @@ export const makeFrame = async (
   );
   const optionsRevision = nsToFinite(message.optionsRevision ?? 0);
   const timestamp = nsToFinite(message.timestamp ?? 0);
-  const iqData = await decryptPayloadBytes(
-    aesKey,
-    String(message.iqData ?? ""),
+  const iqData = message.iqCiphertext instanceof Uint8Array
+    ? await decryptBinaryPayload(aesKey, message.iqCiphertext, message.iqAdditionalData as ArrayBuffer)
+    : await decryptPayloadBytes(aesKey, String(message.iqData ?? ""));
+  const rawSpectrumPayload = message.spectrumIqData ?? message.spectrum_iq_data;
+  const spectrumIqData = typeof rawSpectrumPayload === "string"
+    ? await decryptPayloadBytes(aesKey, rawSpectrumPayload)
+    : rawSpectrumPayload instanceof Uint8Array
+      ? rawSpectrumPayload
+      : undefined;
+  const rawCorrection = message.spectrumPpmCorrection ?? message.spectrum_ppm_correction;
+  const correction = rawCorrection && typeof rawCorrection === "object"
+    ? rawCorrection as Record<string, unknown>
+    : undefined;
+  const correctionNumber = (value: unknown): number | null =>
+    typeof value === "number" && Number.isFinite(value) ? value : null;
+  const correctionHz = correctionNumber(
+    correction?.correctionHz ?? correction?.correction_hz,
   );
-  const spectrumIqData =
-    typeof message.spectrumIqData === "string"
-      ? await decryptPayloadBytes(aesKey, message.spectrumIqData)
-      : undefined;
-  const correctionValue = message.spectrumPpmCorrection;
-  const correctionRecord =
-    correctionValue && typeof correctionValue === "object"
-      ? (correctionValue as Record<string, unknown>)
-      : undefined;
-  const correctionHz = Number(correctionRecord?.correctionHz);
-  const inputPerOutput = Number(correctionRecord?.inputPerOutput);
-  const sourceOffset = Number(correctionRecord?.sourceOffset);
+  const inputPerOutput = correctionNumber(
+    correction?.inputPerOutput ?? correction?.input_per_output,
+  );
+  const sourceOffset = correctionNumber(
+    correction?.sourceOffset ?? correction?.source_offset,
+  );
   const spectrumPpmCorrection =
-    Number.isFinite(correctionHz) &&
-    Number.isFinite(inputPerOutput) &&
-    inputPerOutput > 0 &&
-    Number.isFinite(sourceOffset) &&
-    sourceOffset >= 0 &&
-    sourceOffset < 1
-      ? {
-          correction_hz: correctionHz,
-          input_per_output: inputPerOutput,
-          source_offset: sourceOffset,
-        }
+    correctionHz !== null && inputPerOutput !== null && sourceOffset !== null
+      ? { correctionHz, inputPerOutput, sourceOffset }
       : undefined;
   const centerFrequencyHz =
     typeof message.centerFrequencyHz === "number" &&
@@ -173,8 +181,16 @@ export const makeFrame = async (
     is_fresh: message.isFresh !== false,
     is_tx_preview: message.isTxPreview === true ? true : undefined,
     iq_data: iqData,
-    spectrum_iq_data: spectrumIqData,
-    spectrum_ppm_correction: spectrumPpmCorrection,
+    ...(spectrumIqData ? { spectrum_iq_data: spectrumIqData } : {}),
+    ...(spectrumPpmCorrection
+      ? {
+          spectrum_ppm_correction: {
+            correction_hz: spectrumPpmCorrection.correctionHz,
+            input_per_output: spectrumPpmCorrection.inputPerOutput,
+            source_offset: spectrumPpmCorrection.sourceOffset,
+          },
+        }
+      : {}),
   };
   return {
     type: "stream_frame",
@@ -187,14 +203,8 @@ export const makeFrame = async (
     centerFrequencyHz,
     sampleRateHz: sampleRateHz ?? 0,
     iqData,
-    spectrumIqData,
-    spectrumPpmCorrection: spectrumPpmCorrection
-      ? {
-          correctionHz: spectrumPpmCorrection.correction_hz,
-          inputPerOutput: spectrumPpmCorrection.input_per_output,
-          sourceOffset: spectrumPpmCorrection.source_offset,
-        }
-      : undefined,
+    ...(spectrumIqData ? { spectrumIqData } : {}),
+    ...(spectrumPpmCorrection ? { spectrumPpmCorrection } : {}),
     frame,
   };
 };
@@ -240,14 +250,35 @@ const drainInbound = (
     return;
   }
   connection.inboundItemInFlight = true;
+  const generation = connection.generation;
+  const ingressTiming = frameIngressTimings.get(nextItem.message);
+  const decryptStartedAt = browserPipelineMetrics.startTiming();
 
   void makeFrame(nextItem.message, aesKey)
     .then((frame) => {
-      if (frame.optionsRevision >= connection.minimumOptionsRevision) {
+      browserPipelineMetrics.finishTiming("frameDecrypt", decryptStartedAt);
+      browserPipelineMetrics.finishTiming("frameReceiptToDecrypt", ingressTiming?.receivedAt ?? null);
+      frameIngressTimings.delete(nextItem.message);
+      if (
+        generation === connection.generation &&
+        frame.type === "stream_frame" &&
+        frame.optionsRevision >= connection.minimumOptionsRevision
+      ) {
+        browserPipelineMetrics.frameAccepted(
+          frame.sequence,
+          ingressTiming?.wireBytes ?? 0,
+          JSON.stringify([connection.key.sourceId, connection.key.mode, frame.streamEpoch]),
+        );
+        const publishStartedAt = browserPipelineMetrics.startTiming();
         connection.onEvent(frame);
+        browserPipelineMetrics.finishTiming("browserStatePublish", publishStartedAt);
       }
     })
     .catch(() => {
+      browserPipelineMetrics.finishTiming("frameDecrypt", decryptStartedAt);
+      browserPipelineMetrics.finishTiming("frameReceiptToDecrypt", ingressTiming?.receivedAt ?? null);
+      frameIngressTimings.delete(nextItem.message);
+      if (generation !== connection.generation) return;
       connection.onEvent({
         type: "stream_error",
         sourceId: connection.key.sourceId,
@@ -259,6 +290,7 @@ const drainInbound = (
       });
     })
     .finally(() => {
+      if (generation !== connection.generation) return;
       connection.inboundItemInFlight = false;
       const queuedLosslessFrames = connection.inboundQueue.filter(
         (item) =>
@@ -280,13 +312,17 @@ const enqueueFrame = (
   if (optionsRevision > connection.minimumOptionsRevision) {
     advanceOptionsRevision(connection, optionsRevision);
   }
-  if (optionsRevision < connection.minimumOptionsRevision) return;
+  if (optionsRevision < connection.minimumOptionsRevision) {
+    browserPipelineMetrics.frameDropped();
+    return;
+  }
 
   if (connection.deliveryPolicy === "lossless") {
     const queuedLosslessFrames = connection.inboundQueue.filter(
       (item) => item.kind === "frame" && item.deliveryPolicy === "lossless",
     ).length;
     if (queuedLosslessFrames >= MAX_PENDING_LOSSLESS_FRAMES) {
+      browserPipelineMetrics.frameDropped();
       if (!connection.losslessLagReported) {
         connection.losslessLagReported = true;
         connection.onEvent({
@@ -315,6 +351,8 @@ const enqueueFrame = (
       lastItem?.kind === "frame" &&
       lastItem.deliveryPolicy === "latest"
     ) {
+      browserPipelineMetrics.frameDropped();
+      browserPipelineMetrics.frameReplaced();
       lastItem.message = message;
     } else {
       connection.inboundQueue.push({
@@ -380,6 +418,17 @@ export const createMultiplexedStreamTransport = ({
           paused: true,
         });
       }
+      // A Tx preview needs the server's accepted subscription before the
+      // one-shot request is valid. Rx retains its paused-startup behavior.
+      if (connection.pendingFrameRequest && connection.key.mode === "rx") {
+        connection.pendingFrameRequest = false;
+        send({
+          type: "stream_request_frame",
+          scope: "subscriber",
+          subscriptionId: connection.subscriptionId,
+          stream: connection.key,
+        });
+      }
     }
   };
 
@@ -395,6 +444,7 @@ export const createMultiplexedStreamTransport = ({
     if (disposed || socket || connections.size === 0) return;
     const nextSocket = webSocketFactory(streamUrl(url));
     socket = nextSocket;
+    nextSocket.binaryType = "arraybuffer";
     nextSocket.onopen = () => {
       if (socket !== nextSocket) return;
       // Put the subscribe commands on the wire before notifying consumers.
@@ -418,10 +468,23 @@ export const createMultiplexedStreamTransport = ({
       }
     };
     nextSocket.onmessage = (event) => {
-      if (socket !== nextSocket || typeof event.data !== "string") return;
+      if (socket !== nextSocket) return;
+      const receivedAt = browserPipelineMetrics.startTiming();
       let message: Record<string, unknown>;
       try {
-        message = JSON.parse(event.data) as Record<string, unknown>;
+        if (event.data instanceof ArrayBuffer) {
+          const bytes = new Uint8Array(event.data);
+          if (bytes.length < 36 || bytes[0] !== 78 || bytes[1] !== 65 || bytes[2] !== 80 || bytes[3] !== 83) return;
+          const metadataLength = new DataView(event.data).getUint32(4, true);
+          const payloadOffset = 8 + metadataLength;
+          if (metadataLength > 16_384 || payloadOffset + 28 > bytes.length) return;
+          message = JSON.parse(new TextDecoder().decode(bytes.subarray(8, payloadOffset))) as Record<string, unknown>;
+          if (message.type !== "stream_frame") return;
+          message.iqCiphertext = bytes.subarray(payloadOffset);
+          message.iqAdditionalData = event.data.slice(0, payloadOffset);
+        } else if (typeof event.data === "string") {
+          message = JSON.parse(event.data) as Record<string, unknown>;
+        } else return;
       } catch {
         return;
       }
@@ -436,6 +499,20 @@ export const createMultiplexedStreamTransport = ({
       if (!key) return;
       const connection = connections.get(key);
       if (!connection) return;
+      if (
+        message.type === "stream_frame" &&
+        message.mode === "rx" &&
+        typeof message.centerFrequencyHz === "number"
+      ) {
+        browserPipelineMetrics.retuneFrameReceived(
+          connection.key.sourceId,
+          message.centerFrequencyHz,
+          typeof message.sequence === "number" ? message.sequence : undefined,
+          typeof message.streamEpoch === "number"
+            ? message.streamEpoch
+            : undefined,
+        );
+      }
       if (message.type === "stream_subscribed") {
         connection.subscriptionReady = true;
         const effectiveOptions = isStreamOptionsForMode(
@@ -495,6 +572,14 @@ export const createMultiplexedStreamTransport = ({
         return;
       }
       if (message.type === "stream_frame") {
+        if (receivedAt !== null) {
+          const wireBytes = event.data instanceof ArrayBuffer
+            ? event.data.byteLength
+            : typeof event.data === "string"
+              ? event.data.length
+              : 0;
+          frameIngressTimings.set(message, { receivedAt, wireBytes });
+        }
         enqueueFrame(connection, message, aesKey);
         return;
       }
@@ -511,6 +596,11 @@ export const createMultiplexedStreamTransport = ({
       if (socket !== nextSocket) return;
       socket = null;
       for (const connection of connections.values()) {
+        connection.generation++;
+        connection.minimumOptionsRevision = 1;
+        connection.inboundQueue = [];
+        connection.inboundItemInFlight = false;
+        connection.losslessLagReported = false;
         connection.onEvent({
           type: "stream_state",
           sourceId: connection.key.sourceId,
@@ -542,6 +632,7 @@ export const createMultiplexedStreamTransport = ({
       inboundItemInFlight: false,
       losslessLagReported: false,
       minimumOptionsRevision: 1,
+      generation: 0,
     };
     connections.set(keyFor(key), entry);
     connect();
@@ -555,9 +646,20 @@ export const createMultiplexedStreamTransport = ({
           entry.deliveryPolicy = message.deliveryPolicy ?? "lossless";
         } else if (message.type === "stream_update_options") {
           entry.options = message.options;
-          advanceOptionsRevision(entry, entry.minimumOptionsRevision + 1);
+          if (socket?.readyState === WebSocket.OPEN) {
+            advanceOptionsRevision(entry, entry.minimumOptionsRevision + 1);
+          } else {
+            // The initial subscribe will include these desired options when
+            // the socket opens. Do not advance its revision before the server
+            // has had a chance to establish the stream.
+            return;
+          }
         } else if (message.type === "stream_set_paused") {
           entry.paused = message.paused;
+        } else if (message.type === "stream_request_frame" &&
+                   socket?.readyState !== WebSocket.OPEN) {
+          entry.pendingFrameRequest = true;
+          return;
         } else if (message.type === "stream_set_delivery") {
           entry.deliveryPolicy = message.deliveryPolicy;
         }
@@ -574,6 +676,8 @@ export const createMultiplexedStreamTransport = ({
         send(message);
       },
       close() {
+        entry.generation++;
+        entry.inboundQueue = [];
         connections.delete(keyFor(key));
         if (connections.size === 0 && reconnectTimer !== null) {
           clearTimeout(reconnectTimer);
@@ -590,6 +694,7 @@ export const createMultiplexedStreamTransport = ({
       disposed = true;
       if (reconnectTimer !== null) clearTimeout(reconnectTimer);
       reconnectTimer = null;
+      for (const connection of connections.values()) connection.generation++;
       connections.clear();
       socket?.close();
       socket = null;

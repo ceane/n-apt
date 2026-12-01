@@ -88,7 +88,10 @@ import {
   MOCK_TX_MIN_MONITOR_SAMPLE_RATE_HZ,
 } from "@n-apt/app/infrastructure/io/sdrSampleRateGuards";
 import { CLIENT_ORIGIN_ID } from "../clientOrigin";
-import { resolveMockTxTransmitViewCenterHz } from "@n-apt/transmit/public/txSliderPlacement";
+import {
+  resolveMockTxTransmitViewCenterHz,
+  resolveMockTxTransmitViewSampleRateHz,
+} from "@n-apt/transmit/public/txSliderPlacement";
 
 export { resolveMockTxTransmitViewCenterHz } from "@n-apt/transmit/public/txSliderPlacement";
 
@@ -592,7 +595,14 @@ let managedTxSourceId: string | null = null;
 let managedRxSubscribePending = false;
 let managedRxSubscribePendingSourceId: string | null = null;
 let managedRxStartupFrameRequestSourceId: string | null = null;
-let managedRxAckRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
+let managedRxWatchdog: {
+  sourceId: string;
+  timer: ReturnType<typeof setInterval>;
+  lastProgress: number;
+  attempts: number;
+} | null = null;
+const RX_STALL_TIMEOUT_MS = 5_000;
+const RX_STALL_MESSAGE = "No fresh I/Q frames from the selected source.";
 let managedTxSubscribePending = false;
 let managedTxSubscribePendingSourceId: string | null = null;
 let pendingManagedTxOptions: ManagedTxStreamOptions | null = null;
@@ -635,12 +645,24 @@ export const getManagedStreamDebugSnapshot = () => ({
     subscribePending: managedRxSubscribePending,
     streamEpoch: managedRxSubscription?.streamEpoch ?? null,
     hasSubscription: managedRxSubscription !== null,
+    metrics: managedRxSourceId
+      ? sourceModeStreamManager?.getMetrics({
+          sourceId: managedRxSourceId,
+          mode: "rx",
+        }) ?? null
+      : null,
   },
   tx: {
     sourceId: managedTxSourceId,
     subscribePending: managedTxSubscribePending,
     streamEpoch: managedTxSubscription?.streamEpoch ?? null,
     hasSubscription: managedTxSubscription !== null,
+    metrics: managedTxSourceId
+      ? sourceModeStreamManager?.getMetrics({
+          sourceId: managedTxSourceId,
+          mode: "tx",
+        }) ?? null
+      : null,
   },
 });
 
@@ -820,6 +842,16 @@ const DISCONNECT_GRACE_MS = 150;
 // 1. Screen widths are typically smaller than the FFT size (which is width-based).
 // 2. Performance: Smaller FFTs save resources; higher resolution (larger FFT) should be reserved for zoom states.
 
+/** A channels broadcast may describe another source than this tab is viewing. */
+export const shouldApplyIncomingChannelsToSelectedSource = ({
+  targetSourceId,
+  selectedSourceId,
+}: {
+  targetSourceId?: string | null;
+  selectedSourceId?: string | null;
+}): boolean =>
+  !targetSourceId || !selectedSourceId || targetSourceId === selectedSourceId;
+
 /**
  * Channel metadata describes the backend's default window, not the user's
  * current viewport. Keep an entered range while a source switch republishes
@@ -830,16 +862,6 @@ export const resolveIncomingChannelsFrequencyRange = (
   currentRange: { min: number; max: number } | null | undefined,
   incomingRange: { min: number; max: number },
 ): { min: number; max: number } => currentRange ?? incomingRange;
-
-/** A channels broadcast may describe another source than this tab is viewing. */
-export const shouldApplyIncomingChannelsToSelectedSource = ({
-  targetSourceId,
-  selectedSourceId,
-}: {
-  targetSourceId?: string | null;
-  selectedSourceId?: string | null;
-}): boolean =>
-  !targetSourceId || !selectedSourceId || targetSourceId === selectedSourceId;
 
 /**
  * A delayed channels message can carry an old active label while the range
@@ -919,7 +941,7 @@ export const resetWebSocketMiddlewareState = (): void => {
   presentationController.reset();
   managedRxSubscription?.unsubscribe();
   managedTxSubscription?.unsubscribe();
-  clearManagedRxAckRecoveryTimer();
+  clearManagedRxWatchdog();
   managedRxSubscription = null;
   managedTxSubscription = null;
   managedRxSourceId = null;
@@ -994,17 +1016,12 @@ const processBatchedData = (dispatch: Dispatch, getState: () => any) => {
         (managedTxSubscription?.effectiveOptions.mode === "tx"
           ? managedTxSubscription.effectiveOptions
           : null);
-      if (!managedTxOptions || frame?.source_id !== "mock-tx") {
+      if (!managedTxOptions || frame?.source_id !== "mock-tx" || frame.frame_status !== "standby") {
         return true;
       }
       if (
         !shouldRejectManagedTxFrameForPreview({
           frame,
-          sourceStatus:
-            state.websocket.sourceStatuses?.[frame.source_id] ??
-            (state.websocket.sources ?? []).find(
-              (source: SourceInfo) => source.id === frame.source_id,
-            )?.status,
           previewOptions: managedTxOptions,
         })
       ) {
@@ -1015,13 +1032,31 @@ const processBatchedData = (dispatch: Dispatch, getState: () => any) => {
       // replace an explicit preview with default geometry.
       return false;
     });
+    const frames: IqRawFrameV2[] = [];
     for (const { frame, oneShot } of acceptedDeliveries) {
       const sourceId = frame?.source_id;
-      if (typeof sourceId === "string" && sourceId.length > 0) {
-        presentationController.acceptFrame(frame, undefined, oneShot);
+      if (
+        !frame.iq_data?.length ||
+        !presentationController.acceptFrame(frame, undefined, oneShot)
+      ) continue;
+      frames.push(frame);
+      const watchdog = managedRxWatchdog;
+      if (
+        watchdog?.sourceId === sourceId &&
+        frame.frame_status === "receiving" &&
+        frame.is_fresh !== false
+      ) {
+        watchdog.lastProgress = performance.now();
+        const transport = getState().websocket.sourceTransportByMode?.rx;
+        const hadFailed =
+          transport?.sourceId === sourceId && transport.phase === "failed";
+        watchdog.attempts = 0;
+        if (hadFailed) {
+          publishSourceTransport(dispatch, getState, sourceId, "rx", "ready");
+        }
       }
     }
-    const frames = acceptedDeliveries.map(({ frame }) => frame);
+
     const presentationFrames = filterMultiplexStreamPresentationFrames(
       frames,
       presentation.mode === "tx",
@@ -1432,7 +1467,7 @@ export const buildManagedRxOptions = (
             overrides.useAppPpmCorrection ??
             state.spectrum?.useAppPpmCorrection ??
             settings.use_app_ppm_correction ??
-            true,
+            false,
         }
       : {}),
     tunerAgc: overrides.tunerAgc ?? settings.tuner_agc,
@@ -1459,8 +1494,10 @@ export const buildManagedRxOptions = (
 export const mergeManagedRxOptions = (
   current: RxDeviceOptions,
   overrides: Partial<Omit<RxDeviceOptions, "mode">>,
+  pending?: RxDeviceOptions,
 ): RxDeviceOptions => ({
   ...current,
+  ...pending,
   ...overrides,
   mode: "rx",
 });
@@ -1503,6 +1540,59 @@ export const buildManagedTxOptions = (
     overrides.bandwidthHz ?? spectrum.txSampleRateHz ?? 1,
     1,
   );
+  // Power edits rebuild managed options too. Resolve their monitor span from
+  // the active Tx viewport so a stale shared viewer rate cannot clip the IQ.
+  const websocketState = state.websocket ?? state;
+  const txSourceId = resolveManagedTxSourceId({
+    ...websocketState,
+    sourceRouting: state.sourceRouting ?? websocketState.sourceRouting,
+    sourceSelection:
+      state.sourceSelection ?? websocketState.sourceSelection,
+  });
+  const txSource = (websocketState.sources ?? []).find(
+    (source: SourceInfo) => source.id === txSourceId,
+  );
+  const isMockTx = txSource
+    ? isMockTxSource({ id: txSource.id, kind: txSource.kind })
+    : true;
+  const sourceViewRange =
+    isMockTx && txSourceId
+      ? spectrum.sourceViewFrequencyRanges?.[txSourceId]
+      : null;
+  const sourceViewSampleRateHz =
+    sourceViewRange &&
+    Number.isFinite(sourceViewRange.min) &&
+    Number.isFinite(sourceViewRange.max) &&
+    sourceViewRange.max > sourceViewRange.min
+      ? sourceViewRange.max - sourceViewRange.min
+      : null;
+  const sharedViewSampleRateHz =
+    spectrum.frequencyRange &&
+    Number.isFinite(spectrum.frequencyRange.min) &&
+    Number.isFinite(spectrum.frequencyRange.max) &&
+    spectrum.frequencyRange.max > spectrum.frequencyRange.min
+      ? spectrum.frequencyRange.max - spectrum.frequencyRange.min
+      : null;
+  const fallbackViewSampleRateHz =
+    overrides.viewSampleRateHz ??
+    overrides.sampleRateHz ??
+    sourceViewSampleRateHz ??
+    sharedViewSampleRateHz ??
+    sampleRateHz;
+  const preferredViewerSampleRateHz =
+    overrides.viewSampleRateHz ??
+    overrides.sampleRateHz ??
+    (isMockTx
+      ? (sourceViewSampleRateHz ?? spectrum.txViewerSampleRateHz)
+      : spectrum.txViewerSampleRateHz);
+  const viewSampleRateHz =
+    resolveMockTxTransmitViewSampleRateHz({
+      isMockTx,
+      viewerSampleRateHz: preferredViewerSampleRateHz,
+      fallbackSampleRateHz: fallbackViewSampleRateHz,
+      txBandwidthHz: bandwidthHz,
+      maxSampleRateHz: txSource?.sdr?.max_sample_rate,
+    }) ?? sampleRateHz;
   return {
     mode: "tx",
     centerFrequencyHz,
@@ -1513,13 +1603,7 @@ export const buildManagedTxOptions = (
       centerFrequencyHz,
     ),
     viewSampleRateHz: Math.max(
-      wholeHz(
-        overrides.viewSampleRateHz ??
-          overrides.sampleRateHz ??
-          spectrum.txViewerSampleRateHz ??
-          sampleRateHz,
-        sampleRateHz,
-      ),
+      wholeHz(viewSampleRateHz, sampleRateHz),
       MOCK_TX_MIN_MONITOR_SAMPLE_RATE_HZ,
     ),
     signal: String(overrides.signal ?? spectrum.txSignal ?? "wifi"),
@@ -1543,58 +1627,26 @@ export const resolveManagedTxOptionsAfterSubscribe = ({
   pendingOptions: ManagedTxStreamOptions | null;
 }): ManagedTxStreamOptions => pendingOptions ?? openingOptions;
 
-/**
- * The manager's tx stream carries the generated waveform in both standby and
- * transmitting states. Legacy frame gating uses the explicit preview marker
- * to admit a standby frame, so derive that presentation metadata from the
- * current source state without generating or copying a second IQ payload.
- */
+/** Trust the frame's producer tag across asynchronous source status changes. */
 export const normalizeManagedStreamFrame = ({
   frame,
   mode,
-  sourceStatus,
 }: {
   frame: IqRawFrameV2;
   mode: "rx" | "tx";
-  sourceStatus: SourceInfo["status"];
-}): IqRawFrameV2 => {
-  if (mode !== "tx") return frame;
-  // The managed frame channel and source-status channel are separate
-  // WebSockets. A request-driven preview can therefore arrive while Redux
-  // still says transmitting; preserve its explicit standby metadata instead
-  // of relabeling it as another live Tx frame.
-  if (
-    frame.frame_status === "standby" ||
-    frame.is_tx_preview === true ||
-    frame.is_mock_tx_preview === true
-  ) {
-    return {
-      ...frame,
-      frame_status: "standby",
-      is_tx_preview: true,
-      is_mock_tx_preview: true,
-    };
+}): IqRawFrameV2 | null => {
+  const preview = frame.is_tx_preview === true || frame.is_mock_tx_preview === true;
+  if (mode === "rx") {
+    return !preview && (frame.frame_status === "receiving" || frame.frame_status === "paused")
+      ? frame
+      : null;
   }
-  if (
-    sourceStatus === "transmitting" ||
-    (sourceStatus == null && frame.frame_status === "transmitting")
-  ) {
-    // StreamFrame deliberately keeps the transport metadata small and uses
-    // `is_tx_preview` only for request-driven standby frames. Add the
-    // presentation mode here so the per-source controller cannot classify a
-    // live TX frame as RX and leave the TX canvas on its frozen preview.
-    return {
-      ...frame,
-      frame_status: "transmitting",
-      is_tx_preview: false,
-      is_mock_tx_preview: false,
-    };
-  }
+  if (frame.frame_status === "transmitting") return preview ? null : frame;
+  if (frame.frame_status !== "standby") return null;
   return {
     ...frame,
-    frame_status: "standby",
     is_tx_preview: true,
-    is_mock_tx_preview: true,
+    is_mock_tx_preview: frame.source_id === "mock-tx",
   };
 };
 
@@ -1613,14 +1665,11 @@ export const managedTxFrameMatchesOptions = (
  */
 export const shouldRejectManagedTxFrameForPreview = ({
   frame,
-  sourceStatus,
   previewOptions,
 }: {
   frame: IqRawFrameV2;
-  sourceStatus: SourceInfo["status"] | null | undefined;
   previewOptions: ManagedTxStreamOptions | null | undefined;
 }): boolean =>
-  sourceStatus !== "transmitting" &&
   frame.frame_status !== "transmitting" &&
   previewOptions !== null &&
   previewOptions !== undefined &&
@@ -1903,12 +1952,9 @@ const handleManagedStreamEvent = (
       dispatch(setDeviceSdrSettingsBundle(updates.spectrum as any));
     }
   } else if (event.type === "stream_frame") {
-    const state = getState().websocket;
-    const source = (state.sources ?? []).find(
-      (candidate: SourceInfo) => candidate.id === sourceId,
-    );
-    const sourceStatus =
-      state.sourceStatuses?.[sourceId] ?? source?.status ?? null;
+    if (event.sourceId !== sourceId || event.frame.source_id !== sourceId || event.mode !== mode) return;
+    const frame = normalizeManagedStreamFrame({ frame: event.frame, mode });
+    if (!frame) return;
     const managedTxOptions =
       pendingManagedTxPreviewOptions ??
       (managedTxSubscription?.effectiveOptions.mode === "tx"
@@ -1917,8 +1963,7 @@ const handleManagedStreamEvent = (
     if (
       mode === "tx" &&
       shouldRejectManagedTxFrameForPreview({
-        frame: event.frame,
-        sourceStatus,
+        frame,
         previewOptions: managedTxOptions,
       })
     ) {
@@ -1930,23 +1975,25 @@ const handleManagedStreamEvent = (
     }
     if (
       mode === "tx" &&
+      frame.frame_status === "standby" &&
       pendingManagedTxPreviewOptions &&
-      managedTxFrameMatchesOptions(event.frame, pendingManagedTxPreviewOptions)
+      managedTxFrameMatchesOptions(frame, pendingManagedTxPreviewOptions)
     ) {
       pendingManagedTxPreviewOptions = null;
     }
     queueLiveData(
-      normalizeManagedStreamFrame({
-        frame: event.frame,
-        mode,
-        sourceStatus,
-      }),
+      frame,
       dispatch,
       getState,
       event.oneShot === true,
     );
   } else if (event.type === "stream_error") {
     dispatch(setOperationalError(event.message));
+    if (event.code === "rx_read" || event.code === "startup") {
+      publishSourceTransport(
+        dispatch, getState, sourceId, mode, "failed", event.message, true,
+      );
+    }
   } else if (event.type === "stream_opened" || event.type === "stream_state") {
     const phase =
       event.state === "unavailable"
@@ -1979,14 +2026,23 @@ export const isCurrentManagedRxTarget = (
   const selectedSourceId =
     rootState.sourceSelection?.selectedSourceId ??
     state.sourceSelection?.selectedSourceId;
+  const requestedSource = requestedSourceId
+    ? (state.sources ?? []).find(
+        (candidate: SourceInfo) => candidate.id === requestedSourceId,
+      )
+    : null;
+  const resolvedSourceId = resolveManagedRxSourceId({
+    activeSourceId: state.activeSourceId,
+    requestedSourceId: requestedSource?.id ?? null,
+    selectedSourceId,
+    sources: state.sources ?? [],
+  });
   return (
-    (state.activeSourceId === sourceId ||
-      requestedSourceId === sourceId ||
-      selectedSourceId === sourceId) &&
+    resolvedSourceId === sourceId &&
     !!source &&
     source.capabilities?.can_receive !== false &&
     !!source.iq_format &&
-    isSourceStreamAvailable(state.sourceStatuses?.[sourceId] ?? source.status)
+    shouldHoldSourceSubscription(state.sourceStatuses?.[sourceId] ?? source.status)
   );
 };
 
@@ -1999,18 +2055,23 @@ export const isCurrentManagedRxTarget = (
 export const shouldRequestManagedRxStartupFrame = ({
   activeSourceId,
   rxSourceId,
+  isCurrentRxTarget = false,
   sourceStatus,
   hasFrame,
   alreadyRequested,
 }: {
   activeSourceId: string | null | undefined;
   rxSourceId: string | null | undefined;
+  /** Selected subscriber source can differ from the process-wide active device. */
+  isCurrentRxTarget?: boolean;
   sourceStatus: unknown;
   hasFrame: boolean;
   alreadyRequested: boolean;
 }): boolean =>
-  activeSourceId === rxSourceId &&
-  (sourceStatus === "receiving" || sourceStatus === "streaming") &&
+  (activeSourceId === rxSourceId || isCurrentRxTarget) &&
+  (sourceStatus === "connected" ||
+    sourceStatus === "receiving" ||
+    sourceStatus === "streaming") &&
   !hasFrame &&
   !alreadyRequested;
 
@@ -2059,32 +2120,6 @@ export const shouldImmediatelyResetManagedRxSubscription = ({
   currentSourceId: string | null;
   nextSourceId: string | null;
 }): boolean => currentSourceId !== null && currentSourceId !== nextSourceId;
-
-/**
- * A logical RX subscription can exist while its multiplexed transport never
- * receives the server's epoch acknowledgement. Do not leave that half-open
- * entry forever: a fresh subscribe lets the stream transport retry the
- * handshake after a hotplug/reconnect race.
- */
-export const shouldRecoverManagedRxSubscription = ({
-  expectedSourceId,
-  managedSourceId,
-  sourceStatus,
-  streamEpoch,
-  elapsedMs,
-  timeoutMs = 3_000,
-}: {
-  expectedSourceId: string | null | undefined;
-  managedSourceId: string | null | undefined;
-  sourceStatus: unknown;
-  streamEpoch: number;
-  elapsedMs: number;
-  timeoutMs?: number;
-}): boolean =>
-  expectedSourceId === managedSourceId &&
-  (sourceStatus === "receiving" || sourceStatus === "streaming") &&
-  streamEpoch <= 0 &&
-  elapsedMs >= timeoutMs;
 
 /**
  * Global source status broadcasts must not pause a subscriber-local RX view.
@@ -2182,20 +2217,16 @@ export const resolveManagedRxSourceId = ({
   );
 };
 
-const clearManagedRxAckRecoveryTimer = (): void => {
-  if (managedRxAckRecoveryTimer !== null) {
-    clearTimeout(managedRxAckRecoveryTimer);
-    managedRxAckRecoveryTimer = null;
-  }
+const clearManagedRxWatchdog = (): void => {
+  if (managedRxWatchdog) clearInterval(managedRxWatchdog.timer);
+  managedRxWatchdog = null;
 };
 
 /**
  * Drop the current managed Rx subscription so the next sync re-establishes it.
  *
- * `immediate` releases the transport instead of waiting for a graceful close.
- * `cancelPending` also drops the ack-recovery timer and any queued device-option
- * publish — required when the desired source changes, but pointless from the
- * ack-recovery timer itself, which is already firing.
+ * `cancelPending` also clears the watchdog and queued option writes when
+ * the desired source changes.
  */
 const dropManagedRxSubscription = ({
   immediate,
@@ -2205,7 +2236,7 @@ const dropManagedRxSubscription = ({
   cancelPending: boolean;
 }): void => {
   if (cancelPending) {
-    clearManagedRxAckRecoveryTimer();
+    clearManagedRxWatchdog();
     managedRxOptionsScheduler.cancel();
     pendingManagedRxSubscribeOverrides = null;
   }
@@ -2215,36 +2246,51 @@ const dropManagedRxSubscription = ({
   managedRxStartupFrameRequestSourceId = null;
 };
 
-const armManagedRxAckRecovery = (
+const armManagedRxWatchdog = (
   sourceId: string,
   dispatch: Dispatch,
   getState: () => any,
 ): void => {
-  clearManagedRxAckRecoveryTimer();
-  const startedAt = Date.now();
-  managedRxAckRecoveryTimer = setTimeout(() => {
-    managedRxAckRecoveryTimer = null;
-    const rootState = getState();
-    const websocket = rootState.websocket;
-    const sourceStatus =
-      websocket.sourceStatuses?.[sourceId] ??
-      websocket.sources?.find((source: SourceInfo) => source.id === sourceId)
-        ?.status;
+  if (managedRxWatchdog?.sourceId === sourceId) return;
+  clearManagedRxWatchdog();
+  const timer = setInterval(() => {
+    const watchdog = managedRxWatchdog;
+    const subscription = managedRxSubscription;
     if (
-      !shouldRecoverManagedRxSubscription({
-        expectedSourceId: websocket.activeSourceId,
-        managedSourceId: managedRxSourceId,
-        sourceStatus,
-        streamEpoch: managedRxSubscription?.streamEpoch ?? 0,
-        elapsedMs: Date.now() - startedAt,
-      })
+      watchdog?.sourceId !== sourceId ||
+      subscription?.stream.sourceId !== sourceId
+    ) return;
+
+    if (
+      document.hidden ||
+      subscriberPausedBySource.get(sourceId) === true ||
+      wsInstance.ws?.readyState !== WebSocket.OPEN
     ) {
+      watchdog.lastProgress = performance.now();
       return;
     }
 
-    dropManagedRxSubscription({ immediate: true, cancelPending: false });
-    syncManagedStreamSubscriptions(dispatch, getState);
-  }, 3_000);
+    const options = subscription.effectiveOptions;
+    const timeout = options.mode === "rx" && options.frameRate
+      ? Math.max(RX_STALL_TIMEOUT_MS, 3_000 / options.frameRate)
+      : RX_STALL_TIMEOUT_MS;
+    if (performance.now() - watchdog.lastProgress < timeout) return;
+
+    if (watchdog.attempts === 0) {
+      watchdog.attempts = 1;
+      watchdog.lastProgress = performance.now();
+      dropManagedRxSubscription({ immediate: true, cancelPending: false });
+      pendingManagedRxSubscribeOverrides =
+        options.mode === "rx" ? options : null;
+      syncManagedStreamSubscriptions(dispatch, getState);
+    } else if (watchdog.attempts === 1) {
+      watchdog.attempts = 2;
+      publishSourceTransport(
+        dispatch, getState, sourceId, "rx", "failed", RX_STALL_MESSAGE, true,
+      );
+    }
+  }, 1_000);
+  managedRxWatchdog = { sourceId, timer, lastProgress: performance.now(), attempts: 0 };
 };
 
 const syncManagedStreamSubscriptions = (
@@ -2347,7 +2393,7 @@ const syncManagedStreamSubscriptions = (
       rxOptionsOverride,
     );
   }
-  if (managedRxSourceId !== rxSourceId) {
+  if ((managedRxSourceId ?? managedRxWatchdog?.sourceId ?? null) !== rxSourceId) {
     dropManagedRxSubscription({
       immediate: shouldImmediatelyResetManagedRxSubscription({
         currentSourceId: managedRxSourceId,
@@ -2385,19 +2431,37 @@ const syncManagedStreamSubscriptions = (
           managedRxSubscribePending = false;
           managedRxSubscribePendingSourceId = null;
         }
-        if (!isCurrentManagedRxTarget(getState(), rxSourceId)) {
+        const currentState = getState();
+        const currentTxSourceId = resolveManagedTxSourceId({
+          ...currentState.websocket,
+          sourceRouting: currentState.sourceRouting,
+          sourceSelection: currentState.sourceSelection,
+        });
+        const currentTxSource = (currentState.websocket.sources ?? []).find(
+          (source: SourceInfo) => source.id === currentTxSourceId,
+        );
+        if (
+          !isCurrentManagedRxTarget(currentState, rxSourceId) ||
+          txStreamConflictsWithActiveRx({
+            activeSourceId: rxSourceId,
+            txSource: currentTxSource,
+          })
+        ) {
           subscription.unsubscribe({ immediate: true });
           syncManagedStreamSubscriptions(dispatch, getState);
           return;
         }
         managedRxSubscription = subscription;
         managedRxSourceId = rxSourceId;
-        armManagedRxAckRecovery(rxSourceId, dispatch, getState);
+        armManagedRxWatchdog(rxSourceId, dispatch, getState);
         subscription.setDeliveryPolicy(
           getStreamDeliveryDemandPolicy({ sourceId: rxSourceId, mode: "rx" }),
         );
         const paused = subscriberPausedBySource.get(rxSourceId);
-        if (paused !== undefined) subscription.setPaused(paused);
+        // The resume may have arrived while subscribe() was still pending.
+        // Absence from the map means playing, and must undo a subscription
+        // that was initially created with paused=true.
+        subscription.setPaused(paused === true);
         if (pendingManagedRxFrameRequestSourceId === rxSourceId) {
           pendingManagedRxFrameRequestSourceId = null;
           // Put the latest universal center on the managed device stream
@@ -2428,6 +2492,10 @@ const syncManagedStreamSubscriptions = (
           shouldRequestManagedRxStartupFrame({
             activeSourceId: latestState.activeSourceId,
             rxSourceId,
+            isCurrentRxTarget: isCurrentManagedRxTarget(
+              getState(),
+              rxSourceId,
+            ),
             sourceStatus:
               latestState.sourceStatuses?.[rxSourceId] ??
               latestState.sources?.find(
@@ -2465,8 +2533,13 @@ const syncManagedStreamSubscriptions = (
     // override and is allowed to enter the scheduler.
     const currentOptions = managedRxSubscription.effectiveOptions;
     if (currentOptions.mode === "rx") {
+      const pendingOptions = managedRxOptionsScheduler.getPendingValue();
       managedRxOptionsScheduler.submit(
-        mergeManagedRxOptions(currentOptions, rxOptionsOverride),
+        mergeManagedRxOptions(
+          currentOptions,
+          rxOptionsOverride,
+          pendingOptions?.mode === "rx" ? pendingOptions : undefined,
+        ),
         publishMode,
       );
     }
@@ -2480,6 +2553,7 @@ const syncManagedStreamSubscriptions = (
       shouldRequestManagedRxStartupFrame({
         activeSourceId: latestState.activeSourceId,
         rxSourceId,
+        isCurrentRxTarget: isCurrentManagedRxTarget(getState(), rxSourceId),
         sourceStatus: rxStatus,
         hasFrame: latestReadiness?.sourceId === rxSourceId,
         alreadyRequested: managedRxStartupFrameRequestSourceId === rxSourceId,
@@ -2508,6 +2582,10 @@ const syncManagedStreamSubscriptions = (
   if (
     wantsTx &&
     txSourceId &&
+    !(
+      txSourceConflictsWithActiveRx &&
+      managedRxSubscribePendingSourceId === txSourceId
+    ) &&
     !managedTxSubscription &&
     !managedTxSubscribePending
   ) {
@@ -2740,7 +2818,7 @@ const resetManagedStreamPipeline = (recreate: boolean): void => {
   unsubscribeDeliveryDemandListener = null;
   managedRxSubscription?.unsubscribe();
   managedTxSubscription?.unsubscribe();
-  clearManagedRxAckRecoveryTimer();
+  clearManagedRxWatchdog();
   managedRxSubscription = null;
   managedTxSubscription = null;
   managedRxSourceId = null;
@@ -2871,6 +2949,14 @@ const publishSourceTransport = (
     !replaceFailure &&
     current?.phase === "failed" &&
     current.sourceId !== sourceId
+  ) {
+    return;
+  }
+  if (
+    mode === "rx" &&
+    phase !== "failed" &&
+    managedRxWatchdog?.sourceId === sourceId &&
+    managedRxWatchdog.attempts === 2
   ) {
     return;
   }
@@ -3125,6 +3211,34 @@ export const processWebSocketMessage = (
         sources = sources.filter(
           (source: SourceInfo) => source.id !== previousActiveSourceId,
         );
+        const requestedRange = getState().spectrum?.frequencyRange;
+        if (
+          requestedRange &&
+          Number.isFinite(requestedRange.min) &&
+          Number.isFinite(requestedRange.max) &&
+          requestedRange.min >= 0 &&
+          requestedRange.max > requestedRange.min
+        ) {
+          // Seed the new fallback subscription with the existing acquisition
+          // window. Mock defaults can have a different center for the same
+          // rate, causing its first frame to cross DC after a positive tune.
+          // The stream acknowledgement will replace this optimistic snapshot.
+          sources = sources.map((source: SourceInfo) =>
+            source.id === backendFallback.fallbackSourceId
+              ? {
+                  ...source,
+                  sdr: {
+                    ...source.sdr,
+                    settings: {
+                      ...source.sdr.settings,
+                      sample_rate: requestedRange.max - requestedRange.min,
+                      center_frequency: (requestedRange.min + requestedRange.max) / 2,
+                    },
+                  },
+                }
+              : source,
+          );
+        }
         requestedSourceId = null;
         dispatch(setSelectedSourceId(backendFallback.fallbackSourceId));
         dispatch(setSelectionIntentSourceId(null));
@@ -3502,7 +3616,11 @@ export const processWebSocketMessage = (
           : currentSources;
       dispatch(
         updateDeviceState({
-          ...(isSelectedSource ? { channels } : {}),
+          // Channel definitions are the canonical signals.yaml catalog shared
+          // by every source. The source_id scopes the selected tuning state
+          // below, but must not hide A/B/C when a different connected device
+          // is selected in this browser.
+          channels,
           ...(!isLocalEcho && nextSources.length > 0
             ? { sources: nextSources }
             : {}),
@@ -4196,13 +4314,22 @@ const createWebSocketMiddleware =
           const subscription = managedTxSubscription;
           if (subscription && managedTxSourceId === sourceId) {
             const optionsUpdate = subscription.updateOptions(previewOptions);
-            // Both controls use the same ordered stream socket. Send the
-            // one-shot after the option update so the backend applies the new
-            // geometry first, without making frame delivery depend on the
-            // separate options acknowledgement arriving.
+            // An update can be queued behind an earlier device update. Wait
+            // for this geometry to be acknowledged before requesting its
+            // preview, or the one-shot can capture the older settings.
             pendingManagedTxOptions = null;
             pendingManagedTxFrameRequestSourceId = null;
             void optionsUpdate
+              .then(() => {
+                if (
+                  managedTxSubscription !== subscription ||
+                  managedTxSourceId !== sourceId ||
+                  pendingManagedTxPreviewOptions !== previewOptions
+                ) {
+                  return;
+                }
+                subscription.requestNextFrame();
+              })
               .catch((error: unknown) => {
                 if (
                   managedTxSubscription === subscription &&
@@ -4217,7 +4344,6 @@ const createWebSocketMiddleware =
                   );
                 }
               });
-            subscription.requestNextFrame();
           } else {
             syncManagedStreamSubscriptions(dispatch, getState);
           }
@@ -4421,8 +4547,24 @@ const createWebSocketMiddleware =
           }
           persistSubscriberPauseIntent();
           presentationController.setPaused(sourceId, mode, isPaused);
+          if (managedRxWatchdog?.sourceId === sourceId) {
+            managedRxWatchdog.lastProgress = performance.now();
+            if (!isPaused) managedRxWatchdog.attempts = 0;
+          }
           if (managedRxSubscription?.stream.sourceId === sourceId) {
             managedRxSubscription.setPaused(isPaused);
+            if (!isPaused) {
+              const readiness =
+                getState().websocket.sourceFrameReadinessByMode?.rx ?? null;
+              if (readiness?.sourceId !== sourceId) {
+                // Resume can arrive after a source switch whose stream opened
+                // but never delivered its first frame. Explicitly wake the
+                // source-owned acquisition worker so the canvas does not stay
+                // in Loading while the control still says it is streaming.
+                managedRxStartupFrameRequestSourceId = sourceId;
+                managedRxSubscription.requestNextFrame();
+              }
+            }
           }
         }
 

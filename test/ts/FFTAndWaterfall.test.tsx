@@ -764,7 +764,7 @@ describe("FFTAndWaterfall", () => {
     jest.useRealTimers();
   });
 
-  it("uses an extended loading grace for instant mock-source handoffs", () => {
+  it("waits 500 ms before showing a loading placeholder during a handoff", () => {
     jest.useFakeTimers();
     const dataRef = { current: null };
     const { rerender } = render(
@@ -775,7 +775,6 @@ describe("FFTAndWaterfall", () => {
         activeSignalArea="A"
         isPaused={false}
         snapshotGridPreference={true}
-        loadingPlaceholderDelayMs={1_000}
       />,
     );
     act(() => {
@@ -793,7 +792,6 @@ describe("FFTAndWaterfall", () => {
         activeSignalArea="A"
         isPaused={false}
         snapshotGridPreference={true}
-        loadingPlaceholderDelayMs={1_000}
         placeholderState={{
           kind: "loading",
           paneLabel: "FFT",
@@ -803,11 +801,12 @@ describe("FFTAndWaterfall", () => {
     );
 
     act(() => {
-      jest.advanceTimersByTime(999);
+      jest.advanceTimersByTime(499);
     });
     let fftProps =
       fftCanvasMock.mock.calls[fftCanvasMock.mock.calls.length - 1]?.[0];
     expect(fftProps?.placeholderState).toBeUndefined();
+    expect(fftProps?.deferLoadingPlaceholder).toBe(true);
 
     act(() => {
       jest.advanceTimersByTime(1);
@@ -815,6 +814,7 @@ describe("FFTAndWaterfall", () => {
     fftProps =
       fftCanvasMock.mock.calls[fftCanvasMock.mock.calls.length - 1]?.[0];
     expect(fftProps?.placeholderState).toMatchObject({ kind: "loading" });
+    expect(fftProps?.deferLoadingPlaceholder).toBe(false);
     jest.useRealTimers();
   });
 

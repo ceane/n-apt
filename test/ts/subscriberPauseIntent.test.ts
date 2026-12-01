@@ -107,7 +107,9 @@ const receivingSource = {
  * the multiplexed stream socket. A subscription seeded paused sends a
  * `stream_set_paused` after its `stream_subscribe`.
  */
-const openStreamSocketMessages = async (): Promise<string[]> => {
+const openStreamSocketMessages = async (
+  resumeDuringSubscribe = false,
+): Promise<string[]> => {
   const sockets: any[] = [];
   (global.WebSocket as unknown as jest.Mock).mockImplementation((url: string) => {
     const socket = {
@@ -155,6 +157,12 @@ const openStreamSocketMessages = async (): Promise<string[]> => {
       sourceStatuses: { [SOURCE_ID]: "receiving" },
     } as any),
   );
+  if (resumeDuringSubscribe) {
+    store.dispatch({
+      type: "websocket/setPaused",
+      payload: { sourceId: SOURCE_ID, isPaused: false },
+    });
+  }
   await Promise.resolve();
   await Promise.resolve();
 
@@ -217,6 +225,24 @@ describe("subscriber pause intent at the stream boundary", () => {
     expect(paused.every((message) => message.includes('"paused":true'))).toBe(
       true,
     );
+  });
+
+  it("opens playing when resume arrives before a paused subscription is installed", async () => {
+    sessionStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        page: String(performance.timeOrigin),
+        paused: { [SOURCE_ID]: true },
+      }),
+    );
+
+    const messages = await openStreamSocketMessages(true);
+
+    expect(
+      messages.some((message) => message.includes('"type":"stream_subscribe"')),
+    ).toBe(true);
+    const pauseMessages = pausedCommands(messages);
+    expect(pauseMessages[pauseMessages.length - 1]).toContain('"paused":false');
   });
 });
 

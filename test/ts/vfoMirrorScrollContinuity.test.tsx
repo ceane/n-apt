@@ -83,7 +83,7 @@ describe("FFTCanvas mirror pan redraw gate", () => {
     ).toBe(true);
   });
 
-  it("keeps a live frame fixed while pan waits for the next IQ frame", () => {
+  it("repaints a live frame immediately when the new viewport is fully covered", () => {
     expect(
       shouldMirrorPanOnlyRedraw({
         allowNegativeFrequencies: true,
@@ -103,8 +103,9 @@ describe("FFTCanvas mirror pan redraw gate", () => {
         zoomChanged: true,
         panChanged: true,
         isPaused: false,
+        hasFullAcquisitionCoverage: true,
       }),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it("never allows a live cache repaint across arbitrary hot-reload viewport churn", () => {
@@ -234,7 +235,7 @@ describe("mirror scroll direction continuity", () => {
     jest.restoreAllMocks();
   });
 
-  it("keeps descending while scrolling into the mirror and ascending while scrolling back", () => {
+  it("keeps descending while scrolling down the baseband and ascending while returning", () => {
     renderHook(() =>
       useSpectrumInteraction(
         harness.buildOptions({
@@ -251,7 +252,7 @@ describe("mirror scroll direction continuity", () => {
     );
 
     for (let tick = 1; tick <= 120; tick += 1) {
-      // Positive deltaY moves toward lower displayed frequencies.
+      // Native positive deltaY moves toward lower displayed frequencies.
       harness.wheel({ deltaY: 120, clientY: VFO_WHEEL_CLIENT_Y });
       const current = displayViewport(
         harness.frequencyRangeRef,
@@ -351,8 +352,8 @@ describe("mirror scroll direction continuity", () => {
       );
       const direction: "ascending" | "descending" =
         random() < 0.5 ? "ascending" : "descending";
-      // Wheel sign matches useSpectrumInteraction: +deltaY lowers displayed frequency.
-      const deltaSign = direction === "descending" ? 1 : -1;
+      // At baseband, positive native deltaY lowers the displayed frequency.
+      const deltaSign = direction === "ascending" ? -1 : 1;
 
       for (let step = 0; step < 180; step += 1) {
         const magnitude = 40 + random() * 120;
@@ -558,7 +559,13 @@ describe("mirror GPU resample continuity", () => {
     createRenderPipeline: jest.fn(() => ({
       getBindGroupLayout: jest.fn(() => ({})),
     })),
+    createRenderPipelineAsync: jest.fn(async () => ({
+      getBindGroupLayout: jest.fn(() => ({})),
+    })),
     createComputePipeline: jest.fn(() => ({
+      getBindGroupLayout: jest.fn(() => ({})),
+    })),
+    createComputePipelineAsync: jest.fn(async () => ({
       getBindGroupLayout: jest.fn(() => ({})),
     })),
     createPipelineLayout: jest.fn(() => ({})),
@@ -603,9 +610,15 @@ describe("mirror GPU resample continuity", () => {
 
   const resampleParamBytes = 48;
 
-  const resamplePaddingIsZero = (data: ArrayBuffer) => {
+  const resampleParametersHaveValidEdgeCoverage = (
+    data: ArrayBuffer,
+    displayRange: { min: number; max: number },
+  ) => {
     const view = new DataView(data);
-    expect(view.getFloat32(36, true)).toBe(0);
+    expect(view.getFloat32(36, true)).toBeCloseTo(
+      (displayRange.max - displayRange.min) / (1380 - 40) / 2,
+      4,
+    );
     expect(view.getFloat32(40, true)).toBe(0);
     expect(view.getFloat32(44, true)).toBe(0);
   };
@@ -644,9 +657,14 @@ describe("mirror GPU resample continuity", () => {
         (call[2] as ArrayBuffer)?.byteLength === resampleParamBytes,
     );
     expect(resampleUploads.length).toBeGreaterThanOrEqual(2);
-    for (const call of resampleUploads) {
-      resamplePaddingIsZero(call[2] as ArrayBuffer);
-    }
+    resampleParametersHaveValidEdgeCoverage(
+      resampleUploads[0][2] as ArrayBuffer,
+      { min: 0, max: 4_372_000 },
+    );
+    resampleParametersHaveValidEdgeCoverage(
+      resampleUploads[1][2] as ArrayBuffer,
+      { min: -4_372_000, max: 0 },
+    );
   });
 
   it("keeps ascending then descending GPU pans on the same uploaded frame", async () => {

@@ -192,6 +192,7 @@ struct RuntimeOptionsUpdate {
 
 struct RuntimeHandle {
   stop: tokio::sync::watch::Sender<bool>,
+  finished: tokio::sync::watch::Receiver<bool>,
   options: tokio::sync::watch::Sender<RuntimeOptionsUpdate>,
 }
 
@@ -241,16 +242,7 @@ impl SourceRuntimeManager {
     // Opening a USB device is not idempotent on all backends. Serialize only
     // starts for the same physical source/mode; different sources continue
     // to initialize concurrently.
-    let startup_lock = {
-      let mut locks = self
-        .startup_locks
-        .lock()
-        .expect("source runtime startup lock poisoned");
-      locks
-        .entry(key.clone())
-        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-        .clone()
-    };
+    let startup_lock = self.startup_lock(&key);
     let _startup_guard = startup_lock.lock().await;
 
     {
@@ -278,11 +270,22 @@ impl SourceRuntimeManager {
     };
     let initial_options_for_runtime = initial_options.clone();
     let initialized = tokio::task::spawn_blocking(move || {
+      let configure_before_reader = processor.device_type() == "RTL-SDR";
+      let apply_initial_options = |processor: &mut SdrProcessor| {
+        apply_rx_options(processor, &initial_options)
+          .map_err(|error| SourceRuntimeError::Startup(error.to_string()))
+      };
+      if configure_before_reader {
+        // Apply tuner controls before USB acquisition can queue samples
+        // that the initial settings would immediately discard.
+        apply_initial_options(&mut processor)?;
+      }
       processor
         .initialize()
         .map_err(|error| SourceRuntimeError::Startup(error.to_string()))?;
-      apply_rx_options(&mut processor, &initial_options)
-        .map_err(|error| SourceRuntimeError::Startup(error.to_string()))?;
+      if !configure_before_reader {
+        apply_initial_options(&mut processor)?;
+      }
       Ok::<_, SourceRuntimeError>(Arc::new(Mutex::new(processor)))
     })
     .await
@@ -296,6 +299,7 @@ impl SourceRuntimeManager {
     };
 
     let (stop, stop_rx) = tokio::sync::watch::channel(false);
+    let (finished_tx, finished_rx) = tokio::sync::watch::channel(false);
     let (options, options_rx) =
       tokio::sync::watch::channel(RuntimeOptionsUpdate {
         revision: 0,
@@ -313,7 +317,11 @@ impl SourceRuntimeManager {
       }
       inner
         .handles
-        .insert(key.clone(), RuntimeHandle { stop, options });
+        .insert(key.clone(), RuntimeHandle {
+          stop,
+          finished: finished_rx,
+          options,
+        });
     }
 
     // Register the runtime before confirming startup settings so concurrent
@@ -379,6 +387,7 @@ impl SourceRuntimeManager {
       processor,
       stream_manager,
       stop_rx,
+      finished_tx,
       options_rx,
       applied_options_for_runtime,
       inner,
@@ -433,6 +442,7 @@ impl SourceRuntimeManager {
     stream_manager: StreamingSourceModeManager,
   ) {
     for key in stream_manager.rx_stream_keys_with_subscribers() {
+      self.wait_if_stopping(&key).await;
       if key.source_id == active_source_id || self.is_running(&key) {
         continue;
       }
@@ -501,6 +511,66 @@ impl SourceRuntimeManager {
     if let Some(handle) = inner.handles.get(key) {
       let _ = handle.stop.send(true);
     }
+  }
+
+  /// Stop a source-owned reader and wait until its processor has been dropped.
+  /// The active-source processor must not take the same USB device while this
+  /// runtime is still inside a blocking read.
+  pub async fn stop_and_wait(&self, key: &StreamKey) {
+    let startup_lock = self.startup_lock(key);
+    let _startup_guard = startup_lock.lock().await;
+    let Some(mut finished) = ({
+      let inner = self
+        .inner
+        .lock()
+        .expect("source runtime registry lock poisoned");
+      inner.handles.get(key).map(|handle| {
+        let _ = handle.stop.send(true);
+        handle.finished.clone()
+      })
+    }) else {
+      return;
+    };
+    while !*finished.borrow() {
+      if finished.changed().await.is_err() {
+        break;
+      }
+    }
+  }
+
+  /// If another transition has already signaled a runtime to stop, wait before
+  /// opening a replacement processor for the same physical device.
+  pub async fn wait_if_stopping(&self, key: &StreamKey) {
+    let Some(mut finished) = ({
+      let inner = self
+        .inner
+        .lock()
+        .expect("source runtime registry lock poisoned");
+      inner.handles.get(key).and_then(|handle| {
+        (*handle.stop.subscribe().borrow()).then(|| handle.finished.clone())
+      })
+    }) else {
+      return;
+    };
+    while !*finished.borrow() {
+      if finished.changed().await.is_err() {
+        break;
+      }
+    }
+  }
+
+  fn startup_lock(
+    &self,
+    key: &StreamKey,
+  ) -> Arc<tokio::sync::Mutex<()>> {
+    let mut locks = self
+      .startup_locks
+      .lock()
+      .expect("source runtime startup lock poisoned");
+    locks
+      .entry(key.clone())
+      .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+      .clone()
   }
 
   pub fn running_source_count(&self) -> usize {
@@ -738,19 +808,45 @@ async fn run_runtime(
   processor: Arc<Mutex<SdrProcessor>>,
   stream_manager: StreamingSourceModeManager,
   mut stop_rx: tokio::sync::watch::Receiver<bool>,
+  finished_tx: tokio::sync::watch::Sender<bool>,
   mut options_rx: tokio::sync::watch::Receiver<RuntimeOptionsUpdate>,
   mut applied_options: RxStreamOptions,
   inner: Arc<Mutex<RuntimeManagerInner>>,
 ) {
+  let mut consecutive_read_errors = 0u32;
   let mut last_seen_revision = 0u64;
   let mut pending_retune_started_at = None;
-  let frame_interval = Duration::from_millis(20);
+  let frame_interval = Duration::from_secs_f64(
+    1.0
+      / processor
+        .lock()
+        .map(|p| p.display_frame_rate)
+        .unwrap_or(30)
+        .max(1) as f64,
+  );
   let mut frame_tick = tokio::time::interval(frame_interval);
   frame_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-  // Start the first acquisition after one cadence interval, as with the old
-  // sleep-based loop, without resetting the cadence on each tuning command.
-  frame_tick.tick().await;
+  // Tokio's first tick is immediate: low requested frame rates must not
+  // delay the initial frame. Subsequent ticks follow the applied cadence.
   loop {
+    // Pace from the applied processor rate, including its device/FFT limits.
+    // Reads have completed before this lock; no device I/O runs under it here.
+    let interval = Duration::from_secs_f64(
+      1.0
+        / processor
+          .lock()
+          .map(|p| p.display_frame_rate)
+          .unwrap_or(30)
+          .max(1) as f64,
+    );
+    if frame_tick.period() != interval {
+      frame_tick = tokio::time::interval_at(
+        tokio::time::Instant::now() + interval,
+        interval,
+      );
+      frame_tick
+        .set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    }
     tokio::select! {
       changed = stop_rx.changed() => {
         if changed.is_err() || *stop_rx.borrow() { break; }
@@ -767,6 +863,14 @@ async fn run_runtime(
           &mut applied_options,
           &mut pending_retune_started_at,
         ).await;
+        if pending_retune_started_at.is_some() {
+          // A live retune is the user's request for a new view. Do not make
+          // the complete replacement FFT wait for the next display cadence;
+          // the frontend keeps the previous complete plot visible until this
+          // frame arrives, so an immediate read removes latency without
+          // exposing a partially covered or blank spectrum.
+          frame_tick.reset_immediately();
+        }
       }
       _ = frame_tick.tick() => {
         // The timer can win a fair select while the watch channel is also
@@ -789,15 +893,21 @@ async fn run_runtime(
             continue;
           }
         }
-        if !stream_manager.has_subscribers(&key) {
+        if !stream_manager.has_subscribers(&key) || stream_manager.all_subscribers_paused(&key) {
           continue;
         }
         let processor = Arc::clone(&processor);
+        let restart_reader = consecutive_read_errors == 1;
         let frame = tokio::task::spawn_blocking(move || {
-          let mut processor = processor.lock().ok()?;
-          processor.read_and_process_frame_with_noise(false).ok()?;
-          Some((
-            processor.get_center_frequency(),
+          let mut processor = processor.lock().map_err(|_| {
+            anyhow::anyhow!("source processor lock was poisoned")
+          })?;
+          if restart_reader && processor.device_type() == "RTL-SDR" {
+            processor.initialize()?;
+          }
+          processor.read_iq_frame_with_noise(false)?;
+          Ok::<_, anyhow::Error>((
+            processor.displayed_center_frequency(),
             processor.get_sample_rate(),
             Arc::new(processor.frame.last_frame_raw_iq.clone()),
             (!processor.frame.last_frame_spectrum_iq.is_empty()).then(|| {
@@ -805,14 +915,26 @@ async fn run_runtime(
             }),
             processor.frame.last_frame_spectrum_ppm_correction,
           ))
-        }).await.ok().flatten();
-        if let Some((
+        }).await.map_err(anyhow::Error::from).and_then(|result| result);
+        let (
           center_frequency,
           sample_rate,
           iq_data,
           spectrum_iq_data,
           spectrum_ppm_correction,
-        )) = frame
+        ) = match frame {
+          Ok(frame) => {
+            consecutive_read_errors = 0;
+            frame
+          }
+          Err(error) => {
+            consecutive_read_errors = consecutive_read_errors.saturating_add(1);
+            if consecutive_read_errors == 2 {
+              let _ = stream_manager.publish_error(&key, "rx_read", error.to_string());
+            }
+            continue;
+          }
+        };
         {
           let published = stream_manager.publish_iq_frame_with_spectrum_correction(
             &key,
@@ -837,9 +959,13 @@ async fn run_runtime(
     }
   }
 
-  let mut inner = inner.lock().expect("source runtime registry lock poisoned");
-  inner.handles.remove(&key);
-  inner.registry.release(&key.source_id, key.mode);
+  drop(processor);
+  {
+    let mut inner = inner.lock().expect("source runtime registry lock poisoned");
+    inner.handles.remove(&key);
+    inner.registry.release(&key.source_id, key.mode);
+  }
+  let _ = finished_tx.send(true);
 }
 
 #[cfg(test)]
@@ -909,6 +1035,65 @@ mod tests {
         }
       }
     }
+  }
+
+  #[tokio::test]
+  async fn runtime_honors_frame_rate_and_unanimous_pause() {
+    let manager = StreamingSourceModeManager::new(Duration::from_millis(20));
+    let runtimes = SourceRuntimeManager::new();
+    let key = StreamKey::new("mock-apt-paced", StreamMode::Rx);
+    let capabilities = SourceStreamCapabilities {
+      can_receive: true,
+      can_transmit: false,
+      full_duplex: false,
+    };
+    manager.register_source(key.source_id.clone(), capabilities);
+    let options = StreamOptions::Rx(RxStreamOptions {
+      center_frequency_hz: 137_100_000,
+      sample_rate_hz: 3_200_000,
+      fft_size: 1024,
+      fft_window: None,
+      frame_rate: Some(5),
+      gain: None,
+      ..RxStreamOptions::default()
+    });
+    let mut subscription =
+      manager.subscribe(key.clone(), options.clone()).unwrap();
+    runtimes
+      .start(
+        key.clone(),
+        capabilities,
+        SdrProcessor::new_mock_apt().unwrap(),
+        options,
+        manager.clone(),
+      )
+      .await
+      .unwrap();
+    receive_frame(&mut subscription).await;
+    assert!(tokio::time::timeout(
+      Duration::from_millis(70),
+      receive_frame(&mut subscription)
+    )
+    .await
+    .is_err());
+    manager
+      .set_subscriber_paused(&key, subscription.subscription_id(), true)
+      .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let before = manager.metrics(&key).unwrap().accepted_frames;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(manager.metrics(&key).unwrap().accepted_frames, before);
+    manager
+      .request_next_frame(&key, subscription.subscription_id())
+      .unwrap();
+    tokio::time::timeout(
+      Duration::from_secs(1),
+      receive_frame(&mut subscription),
+    )
+    .await
+    .expect("paused one-shot must wake acquisition");
+    assert_eq!(manager.metrics(&key).unwrap().accepted_frames, before + 1);
+    runtimes.stop_all();
   }
 
   #[test]

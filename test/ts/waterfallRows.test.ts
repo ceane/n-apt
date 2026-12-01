@@ -1,11 +1,17 @@
 import {
   copyValidWaterfallRow,
+  createEmptyWaterfallSnapshot,
   forEachRepackedWaterfallRow,
   repackWaterfallBytes,
   peakResampleWaterfallRow,
   resolveWaterfallDisplayRow,
   synthesizeWaterfallTransitionRow,
 } from "@n-apt/spectrum/utils/waterfallRows";
+
+it("initializes unsampled waterfall history to the display floor", () => {
+  const bytes = createEmptyWaterfallSnapshot(8);
+  expect(Array.from(new Float32Array(bytes.buffer))).toEqual([-200, -200]);
+});
 
 describe("circular waterfall resize", () => {
   it.each([

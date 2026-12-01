@@ -13,7 +13,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import styled from "styled-components";
-import { Lock, Unlock, Zap } from "lucide-react";
+import { ChevronRight, Lock, Unlock, Zap } from "lucide-react";
 import { useFftRenderCoordinator } from "@n-apt/spectrum/hooks/useFftRenderCoordinator";
 import { registerActiveAcquisitionOperation } from "@n-apt/spectrum/activeAcquisitionOperations";
 import { useAuthentication } from "@n-apt/app/hooks/useAuthentication";
@@ -38,7 +38,7 @@ import {
 } from "@n-apt/spectrum/hooks/useSpectrumInteraction";
 import { useWebGPULifecycle } from "@n-apt/spectrum/hooks/useWebGPUInit";
 import { useSpectrumWorker } from "@n-apt/spectrum/hooks/useSpectrumWorker";
-import { useSpectrumMath } from "@n-apt/spectrum/hooks/useWasmSimdMath";
+import { useSpectrumMath } from "@n-apt/spectrum/public/useWasmSimdMath";
 import { useAppDispatch, useAppSelector } from "@n-apt/redux";
 import { VISUALIZER_MAX_ZOOM } from "@n-apt/consts/visualizerControls";
 import {
@@ -72,6 +72,7 @@ import type { FFTCanvasWaterfallBindings } from "@n-apt/types/canvas";
 import type { SdrLimitMarker } from "@n-apt/math/sdrLimitMarkers";
 import {
   isRtlSdrDevice,
+  isValidSampleRateHz,
   resolveRenderableFrequencyRange,
 } from "@n-apt/app/infrastructure/io/sdrSampleRateGuards";
 import { subscribeFrameArrivals } from "@n-apt/app/infrastructure/visualization/frameRuntime";
@@ -98,7 +99,10 @@ import type { SpikeAnalysis } from "@n-apt/spectrum/hooks/useDrawWebGPUFFTSignal
 import type { PausedFrameSnapshot } from "@n-apt/spectrum/types/PausedFrameSnapshot";
 import {
   accumulateFullChannelWaveform,
+  isSpectrumViewportCoveredByAcquisition,
+  newestIqWindow,
   prepareSpectrumRenderData,
+  resolveLiveSpectrumCoordinateModel,
   resolveLiveSpectrumPaintContract,
   getSpectrumHistoryKey,
   resolveFrameTemporalWindow,
@@ -140,6 +144,7 @@ import {
 } from "@n-apt/spectrum/utils/waterfallMotion";
 import {
   copyValidWaterfallRow,
+  createEmptyWaterfallSnapshot,
   repackWaterfallBytes,
   resolveWaterfallDisplayRow,
 } from "@n-apt/spectrum/utils/waterfallRows";
@@ -150,6 +155,8 @@ import {
   getInitialHandledWebGpuResetEpoch,
   resetWebGpuStreamTemporalHistory,
   shouldCommitSourcePresentationReset,
+  shouldScheduleSourcePresentationReset,
+  isVisualizerSessionReadyForFrame,
   shouldPreserveRetainedPausedPresentation,
   shouldPreserveWaterfallOnTxStandby,
   shouldRestoreWebGpuStreamState,
@@ -203,9 +210,9 @@ export const createVizPanScheduler = (
     publish,
     intervalMs: 50,
     idleFlushMs: 80,
-    // Visual pan is ref-driven during the gesture; publish the live Redux
-    // mirror at 20 Hz while the canvas remains responsive between updates.
-    leadingPublish: false,
+    // Publish the first pan tick immediately so scrolling starts with the
+    // gesture. Coalesce only the follow-up ticks at the 20 Hz Redux cadence.
+    leadingPublish: true,
   });
 
 export const resolveMirrorPanPropSync = ({
@@ -383,15 +390,16 @@ export const shouldReprocessSpectrumFrame = ({
   (hasNewData || shouldReprocessCurrentFrame || force);
 
 /**
- * A paused/one-shot presentation may redraw its cached FFT when the local
- * viewport changes. A live presentation must keep the last frame fixed until
- * the next radio frame arrives; reprojection against a newer request creates
- * a sparse/zero-filled frame when the acquisition axis has not caught up.
+ * Repaint a cached live FFT only when the new viewport is fully covered.
+ * Partial coverage makes the renderer floor-fill missing bins, recreating the
+ * blank/clipped plot while a replacement frame is in flight. Keep the last
+ * complete plot visible until the backend supplies a complete new frame.
  */
 export const shouldRepaintCachedSpectrumForViewportChange = ({
   hasNewData,
   shouldReprocessCurrentFrame,
   hasCachedWaveform,
+  hasFullAcquisitionCoverage = false,
   zoomChanged,
   panChanged,
   rangeChanged = false,
@@ -400,12 +408,14 @@ export const shouldRepaintCachedSpectrumForViewportChange = ({
   hasNewData: boolean;
   shouldReprocessCurrentFrame: boolean;
   hasCachedWaveform: boolean;
+  /** The requested live view is completely inside the cached frame's RF axis. */
+  hasFullAcquisitionCoverage?: boolean;
   zoomChanged: boolean;
   panChanged: boolean;
   rangeChanged?: boolean;
   isPaused?: boolean;
 }): boolean =>
-  isPaused &&
+  (isPaused || hasFullAcquisitionCoverage) &&
   !hasNewData &&
   !shouldReprocessCurrentFrame &&
   hasCachedWaveform &&
@@ -413,8 +423,7 @@ export const shouldRepaintCachedSpectrumForViewportChange = ({
 
 /**
  * Paused mirrored views can repaint from the resident FFT when only pan moved.
- * Live views deliberately wait for the next frame so a changing viewport
- * cannot slide an older acquisition row across the canvas.
+ * Live cached repaints use the separate full-coverage viewport gate.
  */
 export const shouldMirrorPanOnlyRedraw = ({
   allowNegativeFrequencies,
@@ -559,12 +568,12 @@ export const resolveLiveFrameRenderableFrequencyRange = ({
   isRtlSdr,
 }: FrameRenderRangeInput): FrequencyRange => {
   const mockTxMonitor = isMockTxIdentity({ deviceKind, backend, deviceName });
-  const canonicalSampleRateHz =
-    typeof propsHardwareSampleRateHz === "number" &&
-    Number.isFinite(propsHardwareSampleRateHz) &&
-    propsHardwareSampleRateHz > 0
+  const canonicalSampleRateHz = mockTxMonitor &&
+    isValidSampleRateHz(propsHardwareSampleRateHz)
       ? propsHardwareSampleRateHz
-      : currentFrame.sample_rate;
+      : isValidSampleRateHz(currentFrame.sample_rate)
+        ? currentFrame.sample_rate
+        : propsHardwareSampleRateHz;
   return resolveRenderableFrequencyRange({
     requestedRange,
     centerFrequencyHz: mockTxMonitor
@@ -691,6 +700,34 @@ const CanvasWrapper = memo(styled.div`
   }
   &.cursor-crosshair {
     cursor: crosshair !important;
+  }
+`);
+
+const StatusCarouselButton = memo(styled.button`
+  position: absolute;
+  bottom: 4px;
+  right: 3px;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: ${(props) => props.theme.colors.textSecondary};
+  opacity: 0.85;
+  cursor: pointer;
+
+  &:hover {
+    opacity: 1;
+  }
+
+  &:focus-visible {
+    outline: 2px solid ${(props) => props.theme.primary};
+    outline-offset: 2px;
   }
 `);
 
@@ -1324,6 +1361,8 @@ export interface FFTCanvasProps {
   placeholderErrorReason?: string | null;
   /** Optional explicit placeholder state for non-loading display modes. */
   placeholderState?: CanvasPlaceholderState | null;
+  /** Let the parent delay the canvas-owned loading placeholder. */
+  deferLoadingPlaceholder?: boolean;
   /** Source lifecycle policy for stale-frame suppression and standby retention. */
   presentationPolicy?: LiveSourcePresentationPolicy;
   /** Vertically invert the FFT power plot for visual diagnostics. */
@@ -1640,6 +1679,7 @@ const FFTCanvas = memo(
       isWaterfallCleared = false,
       onResetWaterfallCleared,
       awaitingDeviceData = false,
+      deferLoadingPlaceholder = false,
       expectedSourceId = null,
       frameSourceIdFallback = null,
       visualizerMachine,
@@ -1956,6 +1996,22 @@ const FFTCanvas = memo(
       currentX: number;
       currentY: number;
     } | null>(null);
+
+    const [statusCanvasWidth, setStatusCanvasWidth] = useState(0);
+    useEffect(() => {
+      const container = spectrumContainerRef.current;
+      if (!container) return;
+
+      const measureWidth = () => setStatusCanvasWidth(container.clientWidth);
+      measureWidth();
+      window.addEventListener("resize", measureWidth);
+      const observer = new ResizeObserver(measureWidth);
+      observer.observe(container);
+      return () => {
+        window.removeEventListener("resize", measureWidth);
+        observer.disconnect();
+      };
+    }, [nodePreview, spectrumContainerRef]);
 
     // Canvas node refs are synchronized by useCanvasNodes.
 
@@ -2759,6 +2815,7 @@ const FFTCanvas = memo(
     );
     const restoredWaterfallRef = useRef(false);
     const activeVisualizerSessionKeyRef = useRef(visualizerSessionKey);
+    const restoredVisualizerSessionKeyRef = useRef<string | null>(null);
     const latestVisualizerMachineRef = useRef(visualizerMachine);
     const latestVisualizerSessionKeyRef = useRef(visualizerSessionKey);
     const lastVisualizerAutoPersistAtRef = useRef(0);
@@ -2766,10 +2823,8 @@ const FFTCanvas = memo(
       getInitialHandledWebGpuResetEpoch(webGpuStreamResetEpoch),
     );
 
-    useEffect(() => {
-      latestVisualizerMachineRef.current = visualizerMachine;
-      latestVisualizerSessionKeyRef.current = visualizerSessionKey;
-    }, [visualizerMachine, visualizerSessionKey]);
+    latestVisualizerMachineRef.current = visualizerMachine;
+    latestVisualizerSessionKeyRef.current = visualizerSessionKey;
 
     // Simplified frame management
     const frameBufferRef = useRef<Float32Array[]>([]);
@@ -2838,7 +2893,7 @@ const FFTCanvas = memo(
     const effectiveFftSize = fftSize ?? 32768;
     const frontendFftSize = getFrontendFftSize(effectiveFftSize);
     const effectiveCanvasStatusRow = useMemo<LiveCanvasStatusRow | null>(() => {
-      const txModeLabel = canTransmit
+      const txModeLabel = canTransmit && txSliderAllowed
         ? txModeDeviceName
           ? `${txModeDeviceName} > ${resolveTxSignalDisplayLabel(reduxTxSignal)}`
           : resolveTxSignalDisplayLabel(reduxTxSignal)
@@ -2880,6 +2935,7 @@ const FFTCanvas = memo(
       };
     }, [
       canTransmit,
+      txSliderAllowed,
       canvasStatusRow,
       displayTemporalResolution,
       effectiveFftSize,
@@ -2890,6 +2946,57 @@ const FFTCanvas = memo(
       reduxTxSignal,
       txModeDeviceName,
     ]);
+    const [statusCarouselPage, setStatusCarouselPage] = useState(0);
+    const [statusCarouselStopped, setStatusCarouselStopped] = useState(false);
+    const hasStatusCarousel =
+      !compact && !nodePreview && effectiveCanvasStatusRow !== null;
+    const isStatusCarouselActive =
+      hasStatusCarousel &&
+      (statusCanvasWidth === 0 || statusCanvasWidth <= 600);
+    const statusCarouselPageCount = effectiveCanvasStatusRow?.txModeLabel
+      ? 3
+      : 2;
+    const activeStatusCarouselPage =
+      statusCarouselPage % statusCarouselPageCount;
+
+    useEffect(() => {
+      if (!isStatusCarouselActive || statusCarouselStopped) return;
+
+      const timer = window.setInterval(() => {
+        setStatusCarouselPage(
+          (page) =>
+            (page % statusCarouselPageCount + 1) % statusCarouselPageCount,
+        );
+      }, 3_000);
+      return () => window.clearInterval(timer);
+    }, [
+      isStatusCarouselActive,
+      statusCarouselPageCount,
+      statusCarouselStopped,
+    ]);
+
+    const advanceStatusCarousel = useCallback(() => {
+      setStatusCarouselStopped(true);
+      setStatusCarouselPage(
+        (page) =>
+          (page % statusCarouselPageCount + 1) % statusCarouselPageCount,
+      );
+    }, [statusCarouselPageCount]);
+
+    const canvasStatusRowForRender = useMemo(() => {
+      if (!effectiveCanvasStatusRow || !isStatusCarouselActive) {
+        return effectiveCanvasStatusRow;
+      }
+      return {
+        ...effectiveCanvasStatusRow,
+        carouselPage: activeStatusCarouselPage,
+      };
+    }, [
+      effectiveCanvasStatusRow,
+      isStatusCarouselActive,
+      activeStatusCarouselPage,
+    ]);
+
     const validatedDbRange = useMemo(
       () => ensureValidDbRange(baseDbMin, baseDbMax, effectivePowerScale),
       [baseDbMin, baseDbMax, effectivePowerScale],
@@ -3083,7 +3190,7 @@ const FFTCanvas = memo(
           };
         }
 
-        if (isLoadingPlaceholder || awaitingDeviceData) {
+        if (!deferLoadingPlaceholder && (isLoadingPlaceholder || awaitingDeviceData)) {
           return {
             kind: "loading",
             sourceLabel: placeholderSourceLabel,
@@ -3098,6 +3205,7 @@ const FFTCanvas = memo(
         return null;
       }, [
         isLoadingPlaceholder,
+        deferLoadingPlaceholder,
         placeholderErrorReason,
         placeholderSourceLabel,
         placeholderPaneLabel,
@@ -3629,26 +3737,25 @@ const FFTCanvas = memo(
     const forceRenderRef = useRef<((reprocessFrame?: boolean) => void) | null>(
       null,
     );
+    const interactionRenderRef = useRef<
+      ((reprocessFrame?: boolean) => void) | null
+    >(null);
 
-    // Pointer moves can arrive much faster than the FFT frame cadence. Keep
-    // paused overlays responsive, but never synchronously force a full FFT
-    // render once per pointer event while the user is panning/retuning.
-    const dragRepaintFrameRef = useRef<number | null>(null);
-    useEffect(
-      () => () => {
-        if (dragRepaintFrameRef.current !== null) {
-          window.cancelAnimationFrame(dragRepaintFrameRef.current);
-          dragRepaintFrameRef.current = null;
-        }
-      },
-      [],
-    );
+    useEffect(() => {
+      if (!isStatusCarouselActive) return;
+      overlayDirtyRef.current.markers = true;
+      forceRenderRef.current?.(false);
+    }, [canvasStatusRowForRender, isStatusCarouselActive]);
+
+    // Pointer/wheel updates repaint through the existing animation RAF. This
+    // keeps paused interactions immediate without cancelling the live loop
+    // and submitting a duplicate GPU frame during the same display tick.
     const scheduleInteractionRepaint = useCallback(() => {
-      if (dragRepaintFrameRef.current !== null) return;
-      dragRepaintFrameRef.current = window.requestAnimationFrame(() => {
-        dragRepaintFrameRef.current = null;
+      if (interactionRenderRef.current) {
+        interactionRenderRef.current(false);
+      } else {
         forceRenderRef.current?.(false);
-      });
+      }
     }, []);
 
     useEffect(() => {
@@ -4023,15 +4130,17 @@ const FFTCanvas = memo(
 
     const commitPendingSourcePresentationReset = useCallback(() => {
       pendingSourcePresentationResetRef.current = false;
-      cleanupWebGPUFIFOWaterfall();
-      waterfallBufferRef.current = null;
+      // A target session may already have queued its own history for upload.
+      // Discard old GPU resources without discarding that target history.
+      if (!pendingWaterfallRestoreRef.current) {
+        cleanupWebGPUFIFOWaterfall();
+        waterfallBufferRef.current = null;
+        waterfallTextureSnapshotRef.current = null;
+        waterfallTextureMetaRef.current = null;
+      }
       waterfallCappedBufferRef.current = null;
-      waterfallTextureSnapshotRef.current = null;
-      waterfallTextureMetaRef.current = null;
       lastWaterfallRowRef.current = null;
       pausedWaterfallRowRef.current = null;
-      pendingWaterfallRestoreRef.current = null;
-      restoredWaterfallRef.current = false;
       renderWaveformRef.current = null;
       waveformFloatRef.current = null;
       fullChannelWaveformRef.current = null;
@@ -4042,11 +4151,10 @@ const FFTCanvas = memo(
       hasPresentedSpectrumFrameRef.current = false;
       hasPresentedStandbySpectrumRef.current = false;
       resetTemporalAveragingState();
-      clearSpectrumBackbuffer();
+      // Keep the presented textures until the replacement draw completes.
       lastPresentedSourceIdRef.current = null;
     }, [
       cleanupWebGPUFIFOWaterfall,
-      clearSpectrumBackbuffer,
       resetTemporalAveragingState,
       waterfallBufferRef,
     ]);
@@ -4094,6 +4202,10 @@ const FFTCanvas = memo(
      */
     const onRenderFrame = useCallback(
       (_runId: number, force = false) => {
+        if (!isVisualizerSessionReadyForFrame(
+          activeVisualizerSessionKeyRef.current,
+          latestVisualizerSessionKeyRef.current,
+        )) return;
         // React dev profiling and WebGPU commits accumulate PerformanceMeasure
         // entries without bound; clear each frame to prevent multi-GB growth.
         if (typeof performance !== "undefined") {
@@ -4165,7 +4277,7 @@ const FFTCanvas = memo(
           isStandby,
           presentationPolicy,
           awaitingDeviceData,
-          isLoadingPlaceholder,
+          isLoadingPlaceholder: isLoadingPlaceholder && !deferLoadingPlaceholder,
           isDeviceConnected,
           placeholderErrorReason,
           explicitPlaceholderState: explicitPlaceholderStateRef.current,
@@ -4191,8 +4303,11 @@ const FFTCanvas = memo(
         } = framePresentation;
         if (
           presentationPolicy?.clearStalePresentation &&
-          (hasStalePresentedSource ||
-            (currentFrame != null && !isCurrentSourceFrame))
+          shouldScheduleSourcePresentationReset({
+            stalePresentation: hasStalePresentedSource ||
+              (currentFrame != null && !isCurrentSourceFrame),
+            targetSessionRestored: restoredVisualizerSessionKeyRef.current === visualizerSessionKey,
+          })
         ) {
           // Mark a deferred reset only. Committing here wiped the FFT to
           // black before Mock Tx standby / Start Tx replacement frames arrived.
@@ -4926,34 +5041,49 @@ const FFTCanvas = memo(
 
         previousRemoveDcSpikeRef.current = removeDcSpike;
 
-        // Paused mirror views can change geometry without a fresh IQ frame;
-        // live views intentionally wait for the next acquisition frame.
+        // Paused views can redraw their retained FFT. A live view can also
+        // redraw immediately while the cached acquisition covers the complete
+        // viewport; otherwise keep the full resident plot until a new frame
+        // arrives so a retune never flashes a floor-filled edge.
+        const hasCachedWaveform = Boolean(
+          renderWaveformRef.current && renderWaveformRef.current.length > 0,
+        );
+        const hasFullAcquisitionCoverage = Boolean(
+          hasCachedWaveform &&
+            frameAcquisitionRange &&
+            isSpectrumViewportCoveredByAcquisition({
+              displayRange: resolveLiveSpectrumCoordinateModel({
+                viewportBaseRange: frequencyRangeRef.current,
+                sourceRange: frameAcquisitionRange,
+                zoom: vizZoomRef.current || 1,
+                panOffsetHz: vizPanOffsetRef.current,
+                mirrorEnabled: allowNegativeFrequencies,
+              }).displayRange,
+              sourceFrequencyRange: frameAcquisitionRange,
+              mirrorEnabled: allowNegativeFrequencies,
+            }),
+        );
         const mirrorPanOnlyRedraw = shouldMirrorPanOnlyRedraw({
           allowNegativeFrequencies,
           hasNewData: Boolean(hasNewData),
           shouldReprocessCurrentFrame,
-          hasCachedWaveform: Boolean(
-            renderWaveformRef.current && renderWaveformRef.current.length > 0,
-          ),
+          hasCachedWaveform,
           lastPaintedMirrorPan: lastPaintedMirrorPanRef.current,
           currentMirrorPan: vizPanOffsetRef.current,
           isPaused,
         });
-        const viewportOnlyRedraw =
-          !allowNegativeFrequencies &&
-          shouldRepaintCachedSpectrumForViewportChange({
-            hasNewData: Boolean(hasNewData),
-            shouldReprocessCurrentFrame,
-            hasCachedWaveform: Boolean(
-              renderWaveformRef.current && renderWaveformRef.current.length > 0,
-            ),
-            zoomChanged:
-              lastPaintedZoomRef.current !== (vizZoomRef.current || 1),
-            panChanged:
-              lastPaintedMirrorPanRef.current !== vizPanOffsetRef.current,
-            rangeChanged: !currentFrameMatchesRequestedRange,
-            isPaused,
-          });
+        const viewportOnlyRedraw = shouldRepaintCachedSpectrumForViewportChange({
+          hasNewData: Boolean(hasNewData),
+          shouldReprocessCurrentFrame,
+          hasCachedWaveform,
+          hasFullAcquisitionCoverage,
+          zoomChanged:
+            lastPaintedZoomRef.current !== (vizZoomRef.current || 1),
+          panChanged:
+            lastPaintedMirrorPanRef.current !== vizPanOffsetRef.current,
+          rangeChanged: !currentFrameMatchesRequestedRange,
+          isPaused,
+        });
 
         if (!hasNewData && !shouldReprocessCurrentFrame && !isStandby) {
           if (isPaused || resumeRetentionRef.current) {
@@ -5075,6 +5205,11 @@ const FFTCanvas = memo(
             requestedViewRange,
             sourceFrequencyRange,
             activeSampleRateHz: hardwareSampleRateHz,
+            isTxMonitorFrame:
+              frameAcquisitionRange !== null &&
+              (isTxPreviewFrame ||
+                currentFrame?.frame_status === "transmitting"),
+            allowCoveredLiveViewport: viewportOnlyRedraw && !isPaused,
             zoom: vizZoomRef.current || 1,
             panOffsetHz: vizPanOffsetRef.current,
             mirrorEnabled: allowNegativeFrequencies,
@@ -5181,7 +5316,9 @@ const FFTCanvas = memo(
           const markerOverlayOpacity =
             powerLineDbRef.current !== null ? 0.1 : 1;
           const skipSpikeAnalysis =
-            mirrorPanOnlyRedraw && !hasNewData && !shouldReprocessCurrentFrame;
+            (mirrorPanOnlyRedraw || viewportOnlyRedraw) &&
+            !hasNewData &&
+            !shouldReprocessCurrentFrame;
           // Spectrum render (using unified hook)
           if (spectrumGpuCanvas) {
             drawSpectrum({
@@ -5259,7 +5396,7 @@ const FFTCanvas = memo(
                   : displaySelection,
               txSlider: compact ? null : displayTxSlider,
               overlayOpacity: markerOverlayOpacity,
-              canvasStatusRow: compact ? null : effectiveCanvasStatusRow,
+              canvasStatusRow: compact ? null : canvasStatusRowForRender,
               onSpikeCount: skipSpikeAnalysis
                 ? undefined
                 : (count) => {
@@ -5454,7 +5591,7 @@ const FFTCanvas = memo(
                   displayTemporalResolution,
                   !currentTxSlider?.visible,
                   bottomReservedPx,
-                  compact ? undefined : (effectiveCanvasStatusRow ?? undefined),
+                  compact ? undefined : (canvasStatusRowForRender ?? undefined),
                   1.0,
                   isStandby,
                 );
@@ -5653,7 +5790,7 @@ const FFTCanvas = memo(
                 const oldSnapshot = waterfallTextureSnapshotRef.current;
                 const oldMeta = waterfallTextureMetaRef.current;
 
-                const newSnapshot = new Uint8Array(textureByteSize);
+                const newSnapshot = createEmptyWaterfallSnapshot(textureByteSize);
                 let newWriteRow = 0;
 
                 if (oldSnapshot && oldMeta) {
@@ -5747,11 +5884,6 @@ const FFTCanvas = memo(
                 const nextWriteRow = row + 1;
                 meta.writeRow =
                   nextWriteRow === waterfallDims.height ? 0 : nextWriteRow;
-                if (pendingWaterfallRestoreRef.current) {
-                  pendingWaterfallRestoreRef.current = null;
-                  restoredWaterfallRef.current = false;
-                }
-
                 const now = performance.now();
                 if (
                   visualizerMachine &&
@@ -5788,6 +5920,17 @@ const FFTCanvas = memo(
                 driftAmount: 0,
                 freeze: !shouldUpdateWaterfallRow,
                 restoreTexture,
+                onReady: () => forceRenderRef.current?.(),
+                onRendered: restoreTexture
+                  ? () => {
+                      if (
+                        pendingWaterfallRestoreRef.current === restoreTexture
+                      ) {
+                        pendingWaterfallRestoreRef.current = null;
+                        restoredWaterfallRef.current = false;
+                      }
+                    }
+                  : undefined,
                 wfSmooth: wfSmoothEnabledRef.current,
                 historyZoom,
                 historyPan,
@@ -5795,9 +5938,6 @@ const FFTCanvas = memo(
                 colormapName: waterfallThemeRef.current,
                 backgroundColor: waterfallBackgroundColorRef.current,
               });
-              if (restoreTexture) {
-                restoredWaterfallRef.current = true;
-              }
             } else if (isPaused) {
               const restore = pendingWaterfallRestoreRef.current ?? undefined;
               const FIXED_WATERFALL_BINS = 4096;
@@ -5834,6 +5974,14 @@ const FFTCanvas = memo(
                   driftAmount: 0,
                   freeze: true,
                   restoreTexture: restore,
+                  onReady: () => forceRenderRef.current?.(),
+                  onRendered: restore
+                    ? () => {
+                        if (pendingWaterfallRestoreRef.current === restore) {
+                          restoredWaterfallRef.current = true;
+                        }
+                      }
+                    : undefined,
                   colormap: colormapRef.current,
                   colormapName: waterfallThemeRef.current,
                   backgroundColor: waterfallBackgroundColorRef.current,
@@ -5872,6 +6020,7 @@ const FFTCanvas = memo(
         frameSourceIdFallback,
         placeholderErrorReason,
         isLoadingPlaceholder,
+        deferLoadingPlaceholder,
         hasRenderedSpectrumFrame,
         frontendFftSize,
         readWorkerSpectrum,
@@ -5905,7 +6054,7 @@ const FFTCanvas = memo(
         bandwidthAlignment,
         visualizerMachine,
         visualizerSessionKey,
-        effectiveCanvasStatusRow,
+        canvasStatusRowForRender,
         isStandby,
         gpuSpikeAnalysis,
         hoveredSpikeIndex,
@@ -5923,6 +6072,7 @@ const FFTCanvas = memo(
       onBecomeVisible,
       targetFPS: fftFrameRate,
       forceRenderRef,
+      interactionRenderRef,
     });
 
     useFftCanvasInvalidation({
@@ -6123,7 +6273,7 @@ const FFTCanvas = memo(
       waterfallOverlayCanvasNode,
     ]);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
       const previousSessionKey = activeVisualizerSessionKeyRef.current;
       if (previousSessionKey === visualizerSessionKey) {
         return;
@@ -6146,21 +6296,26 @@ const FFTCanvas = memo(
       frameBufferRef.current = [];
       resetTemporalAveragingState();
 
-      const restoredFromMachine = canRestoreVisualizerSession
-        ? restoreVisualizerSessionSnapshot(
-            visualizerMachine?.restore(visualizerSessionKey) ?? null,
-          )
-        : false;
+      const targetSnapshot = visualizerMachine?.restore(visualizerSessionKey) ?? null;
+      const restoredFromMachine = restoreVisualizerSessionSnapshot(targetSnapshot);
+      restoredVisualizerSessionKeyRef.current =
+        targetSnapshot?.waterfallTextureSnapshot || targetSnapshot?.waterfallBuffer
+          ? visualizerSessionKey
+          : null;
       // Defer GPU wipe until a replacement frame commits — including standby
       // handoffs. Immediate clearLocalVisualizerSession flashed black under
       // STANDBY while the one-shot preview was still in flight.
+      if (!restoredFromMachine) {
+        // Any pending upload still belongs to the source we just left.
+        pendingWaterfallRestoreRef.current = null;
+        restoredWaterfallRef.current = false;
+      }
       pendingSourcePresentationResetRef.current = !restoredFromMachine;
       if (restoredFromMachine) {
         forceRenderRef.current?.();
       }
     }, [
       buildVisualizerSessionSnapshot,
-      canRestoreVisualizerSession,
       clearLocalVisualizerSession,
       isStandby,
       resetTemporalAveragingState,
@@ -6200,6 +6355,7 @@ const FFTCanvas = memo(
         : null;
 
       visualizerMachine?.clear(visualizerSessionKey);
+      restoredVisualizerSessionKeyRef.current = null;
       clearLocalVisualizerSession();
 
       if (preserveRetainedPaused) {
@@ -7011,6 +7167,23 @@ const FFTCanvas = memo(
                         }
                       />
                     )}
+                    {isStatusCarouselActive ? (
+                      <StatusCarouselButton
+                        type="button"
+                        aria-label={
+                          `Show next FFT details after page ${activeStatusCarouselPage + 1} of ${statusCarouselPageCount}. Stop automatic rotation.`
+                        }
+                        title="Show the next detail page and stop automatic rotation"
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          advanceStatusCarousel();
+                        }}
+                        onDoubleClick={(event) => event.stopPropagation()}
+                      >
+                        <ChevronRight size={22} strokeWidth={2} aria-hidden="true" />
+                      </StatusCarouselButton>
+                    ) : null}
 
                     {selectionTooltipText &&
                       selectionMode === "range" &&

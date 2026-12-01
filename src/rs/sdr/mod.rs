@@ -13,6 +13,8 @@
 
 use crate::signal_port::fft::types::RawSamples;
 use anyhow::Result;
+use serde::Serialize;
+use std::sync::Arc;
 #[cfg(has_hackrf)]
 use std::thread;
 #[cfg(has_hackrf)]
@@ -25,6 +27,37 @@ const HACKRF_OPEN_RETRY_ATTEMPTS: usize = 5;
 /// that needs the retry window is typically ready again within ~100 ms.
 #[cfg(has_hackrf)]
 const HACKRF_OPEN_RETRY_DELAY: Duration = Duration::from_millis(100);
+
+/// HackRF TX underrun protection and recent device-side diagnostics.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TxUnderrunGuardStatus {
+  pub state: String,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub usb_api_version: Option<u16>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub threshold_bytes: Option<u32>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub shortfalls: Option<u32>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub longest_shortfall_bytes: Option<u32>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub message: Option<String>,
+}
+
+/// A failure of the physical HackRF TX stream or its bounded recovery path.
+/// Kept separate from underrun-guard capability/configuration status so a
+/// dropped USB device is never mislabeled as a protection failure.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TxStreamRecoveryFailure {
+  pub failure_kind: String,
+  pub message: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TxStreamHealth {
+  pub recovery_needed: bool,
+  pub guard_status: Option<TxUnderrunGuardStatus>,
+}
 
 #[cfg(has_hackrf)]
 fn open_hackrf_with_retry() -> Result<Box<dyn SdrDevice>> {
@@ -89,10 +122,45 @@ pub trait SdrDevice: Send {
     Err(anyhow::anyhow!("This SDR does not support transmission"))
   }
 
+  /// Start or stop transmission from an immutable shared IQ payload.
+  /// Devices without a zero-copy implementation use the borrowed API.
+  fn transmit_iq_shared(
+    &mut self,
+    samples: Option<Arc<Vec<u8>>>,
+  ) -> Result<()> {
+    match samples {
+      Some(samples) => self.transmit_iq(Some(samples.as_slice())),
+      None => self.transmit_iq(None),
+    }
+  }
+
   /// Replace the active TX payload without restarting the device callback.
   /// Devices that do not support a live payload swap retain the default error.
   fn update_transmit_iq(&mut self, _samples: &[u8]) -> Result<()> {
     Err(anyhow::anyhow!("This SDR does not support live TX payload updates"))
+  }
+
+  /// Replace the active payload from an immutable shared IQ buffer.
+  fn update_transmit_iq_shared(
+    &mut self,
+    samples: Arc<Vec<u8>>,
+  ) -> Result<()> {
+    self.update_transmit_iq(samples.as_slice())
+  }
+
+  /// Report physical TX underrun protection when this device supports it.
+  fn tx_underrun_guard_status(&self) -> Option<TxUnderrunGuardStatus> {
+    None
+  }
+
+  /// Poll TX health from a control task, never from a USB transfer callback.
+  fn poll_transmit_health(&mut self) -> Option<TxStreamHealth> {
+    None
+  }
+
+  /// Restart a failed TX stream once using the last accepted IQ payload.
+  fn recover_transmit(&mut self) -> Result<bool> {
+    Ok(false)
   }
 
   /// Return an owned IQ sample buffer to devices that can reuse it.
@@ -200,7 +268,12 @@ pub trait SdrDevice: Send {
     false
   }
 
-  /// Get the device serial number (empty string if unavailable)
+  /// Return the driver's serial string, or empty when unavailable.
+  ///
+  /// This is not guaranteed to be a unique hardware identity: RTL-SDRs often
+  /// expose a shared default USB descriptor such as `00000001`, while virtual
+  /// devices may expose a fixed placeholder. Callers should not assume every
+  /// non-empty value is a per-unit serial number.
   fn get_serial_number(&self) -> String {
     String::new()
   }

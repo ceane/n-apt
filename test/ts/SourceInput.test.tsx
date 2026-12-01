@@ -18,13 +18,210 @@ describe("source selection state", () => {
 });
 
 describe("SourceInput", () => {
+  it("marks an errored device even when inventory says it is connected", () => {
+    render(
+      <TestWrapper>
+        <SourceInput
+          sourceMode="live"
+          onSourceModeChange={jest.fn()}
+          devices={[{ id: "rtl", name: "RTL-SDR", status: { label: "connected", failed: true } }]}
+        />
+      </TestWrapper>,
+    );
+    expect(screen.getByLabelText("RTL-SDR stream error")).toHaveStyle({
+      backgroundColor: "#ef4444",
+    });
+  });
+
+  it("hides TX diagnostics in Rx mode and shows them in TX mode", () => {
+    const props = {
+      sourceMode: "live" as const,
+      onSourceModeChange: jest.fn(),
+      selectedDeviceId: "hackrf-1",
+      txBindingSourceId: "hackrf-1",
+      devices: [
+        {
+          id: "hackrf-1",
+          name: "HackRF One",
+          backend: "hackrf_one",
+          capability: "tx_rx",
+          duplex_mode: "Half-duplex",
+          tx_underrun_guard: {
+            state: "host_update_required",
+            message: "Update host libhackrf",
+          },
+          tx_stream_recovery: {
+            failure_kind: "stream_recovery_failed",
+            message: "TX stream recovery failed",
+          },
+          status: { label: "receiving" },
+        },
+      ],
+    };
+    const { rerender } = render(
+      <TestWrapper>
+        <SourceInput {...props} />
+      </TestWrapper>,
+    );
+
+    expect(
+      screen.queryByText(/TX underrun protection unavailable/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/TX stream recovery failed/),
+    ).not.toBeInTheDocument();
+
+    rerender(
+      <TestWrapper>
+        <SourceInput
+          {...props}
+          devices={[
+            {
+              ...props.devices[0],
+              status: { label: "connected" },
+            },
+          ]}
+        />
+      </TestWrapper>,
+    );
+
+    expect(
+      screen.queryByText(/TX underrun protection unavailable/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/TX stream recovery failed/),
+    ).not.toBeInTheDocument();
+
+    rerender(
+      <TestWrapper>
+        <SourceInput
+          {...props}
+          devices={[
+            {
+              ...props.devices[0],
+              status: { label: "transmitting" },
+            },
+          ]}
+        />
+      </TestWrapper>,
+    );
+
+    expect(
+      screen.getByText(/TX underrun protection unavailable/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/TX stream recovery failed/)).toBeInTheDocument();
+  });
+
+  it("renders the underrun help dialog above app-level visualization layers", () => {
+    render(
+      <TestWrapper>
+        <SourceInput
+          sourceMode="live"
+          onSourceModeChange={jest.fn()}
+          selectedDeviceId="hackrf-1"
+          txBindingSourceId="hackrf-1"
+          devices={[
+            {
+              id: "hackrf-1",
+              name: "HackRF One",
+              backend: "hackrf_one",
+              capability: "tx_rx",
+              duplex_mode: "Half-duplex",
+              tx_underrun_guard: {
+                state: "host_update_required",
+                message: "Update host libhackrf",
+              },
+              status: { label: "stale" },
+            },
+          ]}
+        />
+      </TestWrapper>,
+    );
+
+    fireEvent.click(screen.getByText(/TX underrun protection unavailable/));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.parentElement?.parentElement).toBe(document.body);
+    expect(dialog.querySelector("ol")).toHaveStyle({ paddingLeft: "24px" });
+  });
+
+  it("distinguishes TX stream recovery failure from underrun protection failure", () => {
+    render(
+      <TestWrapper>
+        <SourceInput
+          sourceMode="live"
+          onSourceModeChange={jest.fn()}
+          selectedDeviceId="hackrf-1"
+          txBindingSourceId="hackrf-1"
+          devices={[
+            {
+              id: "hackrf-1",
+              name: "HackRF One",
+              backend: "hackrf_one",
+              capability: "tx_rx",
+              duplex_mode: "Half-duplex",
+              tx_underrun_guard: { state: "active", shortfalls: 12 },
+              tx_stream_recovery: {
+                failure_kind: "stream_recovery_failed",
+                message: "HackRF TX stream recovery failed",
+              },
+              status: { label: "stale" },
+            },
+          ]}
+        />
+      </TestWrapper>,
+    );
+
+    expect(screen.getByText(/TX stream recovery failed/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/TX underrun guard reported 12 shortfalls/),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/TX underrun protection unavailable/),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText(/TX stream recovery failed/));
+    expect(
+      screen.getByText(/does not mean the underrun protection itself failed/i),
+    ).toBeInTheDocument();
+  });
+
+  it("labels a confirmed USB disconnect separately from stream recovery failure", () => {
+    render(
+      <TestWrapper>
+        <SourceInput
+          sourceMode="live"
+          onSourceModeChange={jest.fn()}
+          selectedDeviceId="hackrf-1"
+          devices={[
+            {
+              id: "hackrf-1",
+              name: "HackRF One",
+              backend: "hackrf_one",
+              capability: "tx_rx",
+              duplex_mode: "Half-duplex",
+              tx_underrun_guard: { state: "available" },
+              tx_stream_recovery: {
+                failure_kind: "device_disconnected",
+                message: "USB inventory confirms HackRF disconnected",
+              },
+              status: { label: "transmitting" },
+            },
+          ]}
+        />
+      </TestWrapper>,
+    );
+
+    fireEvent.click(screen.getByText(/HackRF disconnected during TX/));
+    expect(
+      screen.getByText(
+        /USB inventory confirms the selected HackRF was disconnected/i,
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("accepts protected capture files in the file picker", () => {
     const { container } = render(
       <TestWrapper>
-        <SourceInput
-          sourceMode="file"
-          onSourceModeChange={jest.fn()}
-        />
+        <SourceInput sourceMode="file" onSourceModeChange={jest.fn()} />
       </TestWrapper>,
     );
 
@@ -53,12 +250,12 @@ describe("SourceInput", () => {
       </TestWrapper>,
     );
 
-    expect(
-      screen.getByRole("button", { name: /Mock APT SDR/ }),
-    ).toHaveStyle({ boxSizing: "border-box" });
-    expect(
-      screen.getByRole("button", { name: /File Selection/ }),
-    ).toHaveStyle({ boxSizing: "border-box" });
+    expect(screen.getByRole("button", { name: /Mock APT SDR/ })).toHaveStyle({
+      boxSizing: "border-box",
+    });
+    expect(screen.getByRole("button", { name: /File Selection/ })).toHaveStyle({
+      boxSizing: "border-box",
+    });
   });
 
   it("shows vault status in the file selection pill and hides it while files load", () => {
