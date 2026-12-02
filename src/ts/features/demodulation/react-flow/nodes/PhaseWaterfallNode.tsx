@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import styled from "styled-components";
+import { useWaterfallTimelineKey } from "./useWaterfallTimelineSource";
 import { useAppSelector } from "@n-apt/redux";
 import { selectActiveSourceDerivedState } from "@n-apt/redux/selectors/performanceSelectors";
 import { shouldApplyNonHardwareSourcePattern } from "@n-apt/layout/rendering/nonHardwarePattern";
@@ -14,6 +15,7 @@ import {
   MIN_PHASE_DEG,
 } from "@n-apt/spectrum/public/phaseSpectrum";
 import { resampleNearestInto } from "@n-apt/math/resampleNearest";
+import { formatSampleRate } from "@n-apt/demodulation/react-flow/nodes/iqPlanePlot";
 import type { ColormapData, RgbTuple } from "@n-apt/consts/colormaps";
 import { Vfo } from "@n-apt/layout/vfo/Vfo";
 import { EditableCenterFrequency } from "@n-apt/ui/EditableCenterFrequency";
@@ -23,8 +25,8 @@ import type { VfoTunerPersistedView } from "@n-apt/demodulation/react-flow/nodes
 import { useNodeFastSnapshot } from "@n-apt/demodulation/react-flow/nodes/useNodeFastSnapshot";
 import { usePersistDemodNodeData } from "@n-apt/demodulation/react-flow/nodes/usePersistDemodNodeData";
 import { createWaterfallSourceFeed } from "@n-apt/demodulation/react-flow/nodes/waterfallSourceBuffer";
+import { getWaterfallSourceFrequencyRange } from "@n-apt/demodulation/react-flow/nodes/waterfallView";
 import {
-  formatWaterfallSpan,
   WATERFALL_CONTROL_RAIL_WIDTH,
   WATERFALL_NODE_HEIGHT,
   WATERFALL_NODE_WIDTH,
@@ -89,7 +91,7 @@ const OuterContainer = styled.div`
   min-height: ${NODE_HEIGHT}px;
   max-height: ${NODE_HEIGHT}px;
   background: ${({ theme }) => theme.colors.background};
-  border: 1px solid ${({ theme }) => theme.colors.border};
+  border: 0;
   border-radius: 8px;
   overflow: hidden;
   font-family: ${({ theme }) => theme.typography.mono};
@@ -104,7 +106,7 @@ const Header = styled.div`
   gap: 6px;
   background: ${({ theme }) => theme.colors.surface};
   padding: 6px 12px;
-  border-bottom: 1px solid ${({ theme }) => theme.colors.border};
+  border-bottom: 0;
 `;
 
 const HeaderTop = styled.div`
@@ -122,10 +124,15 @@ const HeaderMeta = styled.div`
 `;
 
 const SnapshotActions = styled.div`
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 5px 0;
+
+  > * {
+    font-family: "JetBrains Mono", ${({ theme }) => theme.typography.mono};
+  }
 `;
 
 const HeaderLeft = styled.div`
@@ -267,12 +274,18 @@ const WaterfallPlot = styled.div`
 
 const ControlRail = styled.aside`
   box-sizing: border-box;
+  position: relative;
+  z-index: 2;
   width: ${WATERFALL_CONTROL_RAIL_WIDTH}px;
   flex: 0 0 ${WATERFALL_CONTROL_RAIL_WIDTH}px;
+  height: calc(100% + 56px);
+  margin-top: -56px;
   min-height: 0;
   display: flex;
+  flex-direction: column;
+  align-items: stretch;
   padding: 8px 4px;
-  border-left: 1px solid ${({ theme }) => theme.colors.border};
+  border-left: 0;
   background: ${({ theme }) => theme.colors.surface};
 `;
 
@@ -347,10 +360,19 @@ export const PhaseWaterfallNode: React.FC<PhaseWaterfallNodeProps> = ({
       : MAX_PHASE_DEG,
   );
   const waterfallCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const waterfallCaptureCanvasGetterRef = useRef<
+    (() => HTMLCanvasElement | null) | null
+  >(null);
   const waterfallOverlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const setWaterfallCanvas = useCallback((canvas: HTMLCanvasElement | null) => {
     waterfallCanvasRef.current = canvas;
   }, []);
+  const setWaterfallCaptureCanvasGetter = useCallback(
+    (getCanvas: (() => HTMLCanvasElement | null) | null) => {
+      waterfallCaptureCanvasGetterRef.current = getCanvas;
+    },
+    [],
+  );
   const setWaterfallOverlayCanvas = useCallback(
     (canvas: HTMLCanvasElement | null) => {
       waterfallOverlayCanvasRef.current = canvas;
@@ -385,8 +407,26 @@ export const PhaseWaterfallNode: React.FC<PhaseWaterfallNodeProps> = ({
     [persistNodeDataDebounced, phaseDbMin],
   );
 
+  const sourceFrequencyRange = useMemo(
+    () =>
+      getWaterfallSourceFrequencyRange({
+        sampleRateHz: activeSourceDerived.sampleRateHz,
+        centerFrequencyHz:
+          spectrumFrequencyRange &&
+          Number.isFinite(spectrumFrequencyRange.min) &&
+          Number.isFinite(spectrumFrequencyRange.max)
+            ? (spectrumFrequencyRange.min + spectrumFrequencyRange.max) / 2
+            : activeSourceDerived.sdrSettings?.center_frequency,
+        fallbackRange: spectrumFrequencyRange,
+      }),
+    [
+      activeSourceDerived.sampleRateHz,
+      activeSourceDerived.sdrSettings?.center_frequency,
+      spectrumFrequencyRange,
+    ],
+  );
   const resolvedRange = useMemo<FrequencyRange>(() => {
-    const candidate = frequencyRange ?? spectrumFrequencyRange;
+    const candidate = sourceFrequencyRange ?? frequencyRange;
     if (
       candidate &&
       Number.isFinite(candidate.min) &&
@@ -396,7 +436,7 @@ export const PhaseWaterfallNode: React.FC<PhaseWaterfallNodeProps> = ({
       return { min: candidate.min, max: candidate.max };
     }
     return { min: 0, max: 1 };
-  }, [frequencyRange, spectrumFrequencyRange]);
+  }, [frequencyRange, sourceFrequencyRange]);
 
   const vfo = useVfoTuner({
     frequencyRange: resolvedRange,
@@ -407,7 +447,6 @@ export const PhaseWaterfallNode: React.FC<PhaseWaterfallNodeProps> = ({
     // the band to move at all.
     retuneWhenUnzoomed: true,
     sessionKey: `${sourceMode}:${activeSourceId ?? "none"}`,
-    viewSyncKey: `${sourceMode}:${activeSourceId ?? "none"}`,
     vfoTestId: "phase-waterfall-vfo",
     initialView: {
       zoom: persistedNodeData.vfoZoom as number | undefined,
@@ -432,6 +471,8 @@ export const PhaseWaterfallNode: React.FC<PhaseWaterfallNodeProps> = ({
       | undefined,
     persistNodeData,
     waterfallCanvasRef,
+    getWaterfallCaptureCanvas: () =>
+      waterfallCaptureCanvasGetterRef.current?.() ?? null,
     waterfallOverlayCanvasRef,
   });
   const stopNodeDrag = useCallback((event: React.SyntheticEvent) => {
@@ -447,14 +488,15 @@ export const PhaseWaterfallNode: React.FC<PhaseWaterfallNodeProps> = ({
     () => (sourceMode === "file" ? fileFrameRuntime.ref : activeLiveFrameRef),
     [activeLiveFrameRef, sourceMode],
   );
+  const timelineKey = useWaterfallTimelineKey(sourceMode, phaseSourceRef);
   const phaseFeed = useMemo(
     () =>
       createWaterfallSourceFeed(
-        `${sourceMode}:${activeSourceId ?? "none"}:active`,
+        timelineKey,
         phaseSourceRef,
         "phase",
       ),
-    [activeSourceId, phaseSourceRef, sourceMode],
+    [phaseSourceRef, timelineKey],
   );
 
   const performScalarResampling = useMemo(
@@ -479,8 +521,8 @@ export const PhaseWaterfallNode: React.FC<PhaseWaterfallNodeProps> = ({
               ZOOM {vfo.zoom.toFixed(1)}x
             </ZoomReadout>
             <MetaText>
-              SPAN:{" "}
-              {formatWaterfallSpan(vfo.visibleRange.max - vfo.visibleRange.min)}
+              <MetaInfoLabel>SAMPLE RATE:</MetaInfoLabel>
+              {formatSampleRate(activeSourceDerived.sampleRateHz ?? null)}
             </MetaText>
             <MetaText>
               <MetaInfoLabel>FFT SIZE:</MetaInfoLabel> {fftSize}
@@ -537,12 +579,13 @@ export const PhaseWaterfallNode: React.FC<PhaseWaterfallNodeProps> = ({
         <CanvasRow>
           <WaterfallPlot>
             <FIFOWaterfall
-              key={`${sourceMode}:${activeSourceId ?? "none"}:${fftSize}:${phaseDbMin}:${phaseDbMax}`}
+              key={`${timelineKey}:${fftSize}:${phaseDbMin}:${phaseDbMax}`}
               width={NODE_WIDTH - WATERFALL_CONTROL_RAIL_WIDTH}
               height={NODE_HEIGHT}
               waveform={phaseFeed.getCurrent()}
               waveformFeed={phaseFeed}
               onWaterfallCanvasReady={setWaterfallCanvas}
+              onWaterfallCaptureCanvasReady={setWaterfallCaptureCanvasGetter}
               onPatternOverlayCanvasReady={setWaterfallOverlayCanvas}
               frequencyRange={vfo.visibleRange}
               fftMin={phaseDbMin}

@@ -227,6 +227,7 @@ export interface FastSnapshotControlProps {
   onStop: () => void;
   videoFormat: SnapshotVideoFormat | null;
   showStats: boolean;
+  showStatsToggle?: boolean;
   onShowStatsChange: (show: boolean) => void;
   fastSnapshotMode?: 0 | 1 | 2;
   onFastSnapshotModeChange?: (mode?: 0 | 1 | 2) => void;
@@ -257,6 +258,7 @@ export const FastSnapshotControl: React.FC<FastSnapshotControlProps> = ({
   onStop,
   videoFormat,
   showStats,
+  showStatsToggle = true,
   onShowStatsChange,
   fastSnapshotMode,
   onFastSnapshotModeChange,
@@ -295,28 +297,36 @@ export const FastSnapshotControl: React.FC<FastSnapshotControlProps> = ({
       >
         Video
       </FastSnapshotModeButton>
-      <FastSnapshotDivider />
-      <FastSnapshotToggleWrapper>
-        <Toggle
-          $active={fastSnapshotMode === undefined ? showStats : fastSnapshotMode > 0}
-          state={fastSnapshotMode}
-          variant={fastSnapshotMode === undefined ? "default" : "three-state"}
-          onClick={(selectedMode) =>
-            fastSnapshotMode !== undefined && onFastSnapshotModeChange
-              ? onFastSnapshotModeChange(
-                  selectedMode === undefined
-                    ? undefined
-                    : (selectedMode as 0 | 1 | 2),
-                )
-              : onShowStatsChange(!showStats)
-          }
-          title="Toggle including stats in snapshot/video"
-          disabled={disabled}
-          inactiveLabel="Stats"
-          activeLabel="Stats"
-          showInnerLabel={fastSnapshotMode === undefined}
-          labelPosition="left"
-        />
-      </FastSnapshotToggleWrapper>
+      {showStatsToggle && (
+        <>
+          <FastSnapshotDivider />
+          <FastSnapshotToggleWrapper>
+            <Toggle
+              $active={
+                fastSnapshotMode === undefined ? showStats : fastSnapshotMode > 0
+              }
+              state={fastSnapshotMode}
+              variant={
+                fastSnapshotMode === undefined ? "default" : "three-state"
+              }
+              onClick={(selectedMode) =>
+                fastSnapshotMode !== undefined && onFastSnapshotModeChange
+                  ? onFastSnapshotModeChange(
+                      selectedMode === undefined
+                        ? undefined
+                        : (selectedMode as 0 | 1 | 2),
+                    )
+                  : onShowStatsChange(!showStats)
+              }
+              title="Toggle including stats in snapshot/video"
+              disabled={disabled}
+              inactiveLabel="Stats"
+              activeLabel="Stats"
+              showInnerLabel={fastSnapshotMode === undefined}
+              labelPosition="left"
+            />
+          </FastSnapshotToggleWrapper>
+        </>
+      )}
     </FastSnapshotPill>
   );

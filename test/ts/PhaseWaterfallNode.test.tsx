@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import React from "react";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { ThemeProvider } from "styled-components";
 import { Provider } from "react-redux";
 import { PhaseWaterfallNode } from "@n-apt/demodulation/react-flow/nodes/PhaseWaterfallNode";
@@ -133,6 +133,22 @@ describe("PhaseWaterfallNode", () => {
     );
   });
 
+  it("zooms the VFO to a typed 356k against the full source span", () => {
+    renderNode(
+      { frequencyRange: { min: 1_400_000, max: 1_800_000 } },
+      { frequencyRange: { min: 0, max: 3_200_000 } },
+    );
+
+    fireEvent.doubleClick(screen.getByTestId("phase-waterfall-vfo"));
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "356k" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(latestProps().frequencyRange.min).toBeCloseTo(0);
+    expect(latestProps().frequencyRange.max).toBeCloseTo(712_000);
+  });
+
   it("drives the waterfall on the cyclic phase scale", () => {
     renderNode({
       data: { label: "Phase Probe" },
@@ -146,7 +162,9 @@ describe("PhaseWaterfallNode", () => {
     expect(props.fftMin).toBe(-180);
     expect(props.fftMax).toBe(180);
     expect(props.colormapName).toBe("phase");
-    expect(props.frequencyRange).toEqual(FREQUENCY_RANGE);
+    // The VFO starts at the full 3.2 MS/s source range even when the parent
+    // passes a different visible range.
+    expect(props.frequencyRange).toEqual({ min: 18_000, max: 3_218_000 });
     // The renderer takes the feed path; no state-driven waveform is needed.
     expect(props.waveform).toBeNull();
     expect(typeof props.waveformFeed.getCurrent).toBe("function");

@@ -6,8 +6,8 @@ export type IqPlaneMetadata = {
 
 export type IqPlaneZoomAction = "in" | "out" | "reset";
 
-const MIN_IQ_PLANE_ZOOM = 0.5;
-const MAX_IQ_PLANE_ZOOM = 8;
+export const MIN_IQ_PLANE_ZOOM = 0.5;
+export const MAX_IQ_PLANE_ZOOM = 8;
 const IQ_PLANE_ZOOM_FACTOR = 1.2;
 
 export const adjustIqPlaneZoom = (
@@ -101,4 +101,50 @@ export const formatSampleRate = (sampleRateHz: number | null): string => {
     return `${Number((rate / 1_000).toPrecision(3))} kS/s`;
   }
   return `${Math.round(rate).toLocaleString("en-US")} S/s`;
+};
+
+export type IqPlaneSnapshotTheme = {
+  background: string;
+  surface: string;
+  border: string;
+  primary: string;
+  textPrimary: string;
+  textSecondary: string;
+};
+
+export type ComposeIqPlaneSnapshotOptions = {
+  sourceCanvas: HTMLCanvasElement | null;
+  outputCanvas?: HTMLCanvasElement | null;
+  frequencyRange?: { min: number; max: number };
+  centerFrequencyHz?: number;
+  devicePixelRatio?: number;
+  theme: IqPlaneSnapshotTheme;
+};
+
+/** Creates a fully opaque I/Q snapshot without a frequency-axis header. */
+export const composeIqPlaneSnapshotCanvas = ({
+  sourceCanvas,
+  outputCanvas,
+  theme,
+}: ComposeIqPlaneSnapshotOptions): HTMLCanvasElement | null => {
+  if (!sourceCanvas || sourceCanvas.width < 1 || sourceCanvas.height < 1) {
+    return null;
+  }
+
+  const canvas = outputCanvas ?? document.createElement("canvas");
+  const width = sourceCanvas.width;
+  const height = sourceCanvas.height;
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+
+  context.setTransform(1, 0, 0, 1, 0, 0);
+  context.fillStyle = theme.background;
+  context.fillRect(0, 0, width, height);
+  context.imageSmoothingEnabled = false;
+  context.drawImage(sourceCanvas, 0, 0);
+
+  return canvas;
 };

@@ -6,6 +6,7 @@ import React, {
   useState,
 } from "react";
 import styled from "styled-components";
+import { useWaterfallTimelineKey } from "./useWaterfallTimelineSource";
 import { Lock, Unlock } from "lucide-react";
 import { useAppSelector } from "@n-apt/redux";
 import { selectActiveSourceDerivedState } from "@n-apt/redux/selectors/performanceSelectors";
@@ -17,6 +18,7 @@ import {
   VisualizerSliders,
 } from "@n-apt/spectrum/public/FIFOWaterfall";
 import { resampleNearestInto } from "@n-apt/math/resampleNearest";
+import { formatSampleRate } from "@n-apt/demodulation/react-flow/nodes/iqPlanePlot";
 import { WATERFALL_COLORMAPS } from "@n-apt/consts/colormaps";
 import { getVisualizerDefaultDbLimits } from "@n-apt/consts/visualizerControls";
 import { Vfo } from "@n-apt/layout/vfo/Vfo";
@@ -26,8 +28,8 @@ import type { VfoTunerPersistedView } from "@n-apt/demodulation/react-flow/nodes
 import { useNodeFastSnapshot } from "@n-apt/demodulation/react-flow/nodes/useNodeFastSnapshot";
 import { usePersistDemodNodeData } from "@n-apt/demodulation/react-flow/nodes/usePersistDemodNodeData";
 import { createWaterfallSourceFeed } from "@n-apt/demodulation/react-flow/nodes/waterfallSourceBuffer";
+import { getWaterfallSourceFrequencyRange } from "@n-apt/demodulation/react-flow/nodes/waterfallView";
 import {
-  formatWaterfallSpan,
   WATERFALL_CONTROL_RAIL_WIDTH,
   WATERFALL_NODE_HEIGHT,
   WATERFALL_NODE_WIDTH,
@@ -95,7 +97,7 @@ const Header = styled.div`
   gap: 6px;
   background: ${({ theme }) => theme.colors.surface};
   padding: 6px 12px;
-  border-bottom: 1px solid ${({ theme }) => theme.colors.border};
+  border-bottom: 0;
 `;
 
 const HeaderTop = styled.div`
@@ -124,6 +126,7 @@ const SnapshotActions = styled.div`
   align-items: center;
   justify-content: center;
   padding: 5px 0;
+  margin-bottom: 16px;
 `;
 
 const DeviceTitle = styled.div`
@@ -152,6 +155,11 @@ const MetaText = styled.div`
   text-transform: uppercase;
   font-weight: 600;
   white-space: nowrap;
+`;
+
+const MetaInfoLabel = styled.span`
+  margin-right: 5px;
+  color: ${({ theme }) => theme.colors.primary};
 `;
 
 const ZoomReadout = styled.div`
@@ -416,8 +424,26 @@ export const AmplitudeWaterfallNode: React.FC<AmplitudeWaterfallNodeProps> = ({
     [colormap],
   );
 
+  const sourceFrequencyRange = useMemo(
+    () =>
+      getWaterfallSourceFrequencyRange({
+        sampleRateHz: activeSourceDerived.sampleRateHz,
+        centerFrequencyHz:
+          spectrumFrequencyRange &&
+          Number.isFinite(spectrumFrequencyRange.min) &&
+          Number.isFinite(spectrumFrequencyRange.max)
+            ? (spectrumFrequencyRange.min + spectrumFrequencyRange.max) / 2
+            : activeSourceDerived.sdrSettings?.center_frequency,
+        fallbackRange: spectrumFrequencyRange,
+      }),
+    [
+      activeSourceDerived.sampleRateHz,
+      activeSourceDerived.sdrSettings?.center_frequency,
+      spectrumFrequencyRange,
+    ],
+  );
   const resolvedRange = useMemo<FrequencyRange>(() => {
-    const candidate = frequencyRange ?? spectrumFrequencyRange;
+    const candidate = sourceFrequencyRange ?? frequencyRange;
     if (
       candidate &&
       Number.isFinite(candidate.min) &&
@@ -427,7 +453,7 @@ export const AmplitudeWaterfallNode: React.FC<AmplitudeWaterfallNodeProps> = ({
       return { min: candidate.min, max: candidate.max };
     }
     return { min: 0, max: 1 };
-  }, [frequencyRange, spectrumFrequencyRange]);
+  }, [frequencyRange, sourceFrequencyRange]);
 
   const vfo = useVfoTuner({
     frequencyRange: resolvedRange,
@@ -435,7 +461,6 @@ export const AmplitudeWaterfallNode: React.FC<AmplitudeWaterfallNodeProps> = ({
     zoomPanEnabled: true,
     retuneWhenUnzoomed: true,
     sessionKey: `${sourceMode}:${activeSourceId ?? "none"}`,
-    viewSyncKey: `${sourceMode}:${activeSourceId ?? "none"}`,
     vfoTestId: "amplitude-waterfall-vfo",
     initialView: {
       zoom: persistedNodeData.vfoZoom as number | undefined,
@@ -520,20 +545,20 @@ export const AmplitudeWaterfallNode: React.FC<AmplitudeWaterfallNodeProps> = ({
     () => (sourceMode === "file" ? fileFrameRuntime.ref : activeLiveFrameRef),
     [activeLiveFrameRef, sourceMode],
   );
+  const timelineKey = useWaterfallTimelineKey(sourceMode, amplitudeSourceRef);
   const amplitudeFeed = useMemo(
     () =>
       createWaterfallSourceFeed(
-        `${sourceMode}:${activeSourceId ?? "none"}:active`,
+        timelineKey,
         amplitudeSourceRef,
         isVarianceMode ? "variance" : "level",
         powerScale === "dBm" ? 30 : 0,
       ),
     [
-      activeSourceId,
       amplitudeSourceRef,
       isVarianceMode,
       powerScale,
-      sourceMode,
+      timelineKey,
     ],
   );
 
@@ -562,10 +587,12 @@ export const AmplitudeWaterfallNode: React.FC<AmplitudeWaterfallNodeProps> = ({
               ZOOM {vfo.zoom.toFixed(1)}x
             </ZoomReadout>
             <MetaText>
-              SPAN:{" "}
-              {formatWaterfallSpan(vfo.visibleRange.max - vfo.visibleRange.min)}
+              <MetaInfoLabel>SAMPLE RATE:</MetaInfoLabel>
+              {formatSampleRate(activeSourceDerived.sampleRateHz ?? null)}
             </MetaText>
-            <MetaText>FFT SIZE: {fftSize}</MetaText>
+            <MetaText>
+              <MetaInfoLabel>FFT SIZE:</MetaInfoLabel> {fftSize}
+            </MetaText>
             <ModeSelect
               aria-label="Amplitude waterfall mode"
               data-testid="amplitude-waterfall-mode"
@@ -642,7 +669,7 @@ export const AmplitudeWaterfallNode: React.FC<AmplitudeWaterfallNodeProps> = ({
         <CanvasRow>
           <WaterfallPlot>
             <FIFOWaterfall
-              key={`${sourceMode}:${activeSourceId ?? "none"}:${fftSize}:${waterfallTheme}:${displayMode}:${waterfallDbMin}:${waterfallDbMax}`}
+              key={`${timelineKey}:${fftSize}:${waterfallTheme}:${displayMode}:${waterfallDbMin}:${waterfallDbMax}`}
               width={NODE_WIDTH - CONTROL_RAIL_WIDTH}
               height={NODE_HEIGHT}
               waveform={amplitudeFeed.getCurrent()}

@@ -48,8 +48,8 @@ export const createFifoWaterfall2DRenderer = (): FifoWaterfall2DRenderer => {
       } else {
         imageData.data.set(pixels.subarray(0, expectedLength));
       }
-      const zoom = Math.max(1, historyZoom);
-      if (zoom === 1) {
+      const zoom = Math.max(Number.EPSILON, historyZoom);
+      if (zoom === 1 && historyPan === 0) {
         context.putImageData(imageData, x, y);
         return true;
       }
@@ -67,10 +67,7 @@ export const createFifoWaterfall2DRenderer = (): FifoWaterfall2DRenderer => {
       if (!sourceContext || !sourceCanvas) return false;
       sourceContext.putImageData(imageData, 0, 0);
       const sourceWidth = width / zoom;
-      const sourceX = Math.max(
-        0,
-        Math.min(width - sourceWidth, (width - sourceWidth) / 2 + historyPan * width),
-      );
+      const sourceX = (width - sourceWidth) / 2 + historyPan * width;
       // Match the WebGPU renderer's stepped zoom behavior. Browser-default
       // interpolation turns discrete FFT bins into broad blurred bands.
       const isSteps = zoom >= 3;

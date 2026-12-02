@@ -3,7 +3,26 @@ import {
   getRetunedVizPanForZoomChange,
   getStableVizPanForZoomChange,
   getZoomedViewForCenterFrequency,
+  resolveTypedCenterFrequencyView,
 } from "@n-apt/spectrum/public/visualizationZoom";
+
+it.each([18_000, 3_218_000, 3_218_001])(
+  "treats the source floor and ceiling as inclusive for a typed center (%i Hz)",
+  (requestedCenterHz) => {
+    const sourceRange = { min: 18_000, max: 3_218_000 };
+    const view = resolveTypedCenterFrequencyView({
+      sourceRange,
+      requestedCenterHz,
+      currentZoom: 1,
+      allowNegativeFrequencies: false,
+    });
+    const retuned = requestedCenterHz > sourceRange.max;
+    expect(view?.retuned).toBe(retuned);
+    expect(view?.frequencyRange).toEqual(
+      retuned ? { min: 1_618_001, max: 4_818_001 } : sourceRange,
+    );
+  },
+);
 
 it("allows the VisualizerSliders zoom maximum to reach 1,125x", () => {
   expect(clampVizZoom(1125)).toBe(1125);

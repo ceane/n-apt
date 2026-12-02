@@ -1,9 +1,16 @@
 import {
+  composeIqPlaneSnapshotCanvas,
   configureCanvasForDpr,
   formatSampleRate,
   projectIqSamples,
   resolveIqPlaneMetadata,
 } from "@n-apt/demodulation/react-flow/nodes/iqPlanePlot";
+import { drawVfoAxis } from "@n-apt/layout/rendering/vfoAxis";
+
+jest.mock("@n-apt/layout/rendering/vfoAxis", () => ({
+  createCanvasVfoAxisContext: (context: unknown) => context,
+  drawVfoAxis: jest.fn(),
+}));
 
 describe("I/Q plane plotting", () => {
   it("auto-scales low-amplitude samples into a visible cloud", () => {
@@ -45,5 +52,52 @@ describe("I/Q plane plotting", () => {
     expect(formatSampleRate(3_200_000)).toBe("3.2 MS/s");
     expect(formatSampleRate(256_000)).toBe("256 kS/s");
     expect(formatSampleRate(null)).toBe("—");
+  });
+
+  it("composes an opaque snapshot containing only the I/Q plot", () => {
+    const context = {
+      setTransform: jest.fn(),
+      fillRect: jest.fn(),
+      drawImage: jest.fn(),
+      fillStyle: "",
+    };
+    jest
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue(context as any);
+    const sourceCanvas = document.createElement("canvas");
+    Object.defineProperties(sourceCanvas, {
+      width: { value: 800, writable: true },
+      height: { value: 600, writable: true },
+      clientWidth: { value: 400 },
+    });
+    const outputCanvas = document.createElement("canvas");
+    Object.defineProperties(outputCanvas, {
+      width: { value: 300, writable: true },
+      height: { value: 150, writable: true },
+    });
+    const frequencyRange = { min: 1_428_000, max: 1_772_000 };
+
+    const snapshot = composeIqPlaneSnapshotCanvas({
+      sourceCanvas,
+      frequencyRange,
+      centerFrequencyHz: 1_600_000,
+      outputCanvas,
+      devicePixelRatio: 2,
+      theme: {
+        background: "#ffffff",
+        surface: "#f8fafc",
+        border: "#dbe4ef",
+        primary: "#00c7ee",
+        textPrimary: "#1e293b",
+        textSecondary: "#64748b",
+      },
+    });
+
+    expect(snapshot).not.toBeNull();
+    expect(snapshot?.width).toBe(800);
+    expect(snapshot?.height).toBe(600);
+    expect(context.fillRect).toHaveBeenCalledWith(0, 0, 800, 600);
+    expect(context.drawImage).toHaveBeenCalledWith(sourceCanvas, 0, 0);
+    expect(drawVfoAxis).not.toHaveBeenCalled();
   });
 });

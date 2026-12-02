@@ -11,6 +11,7 @@ export type WaterfallSourceView = "level" | "phase" | "variance";
 export interface WaterfallSourceFrame {
   levelDb: Float32Array;
   phaseDegrees: Float32Array;
+  varianceDb: Float32Array;
   centerFrequencyHz: number | null;
   sampleRateHz: number | null;
   timestampMs: number;
@@ -21,12 +22,27 @@ export interface WaterfallFrameRef {
   current: unknown;
 }
 
-export interface WaterfallSourceFeed {
-  getCurrent: () => Float32Array | null;
-  subscribe: (
-    listener: (row: Float32Array, frame?: WaterfallSourceFrame) => void,
-  ) => () => void;
+export interface WaterfallTimelineWindow {
+  afterGeneration?: number;
+  endGeneration?: number;
+}
+
+export interface WaterfallTimeline {
+  rows: readonly WaterfallSourceFrame[];
+  startTimeMs: number | null;
+  endTimeMs: number | null;
+  histogram: readonly number[];
+}
+
+export interface WaterfallTimelineFeed {
   replayHistory: true;
+  getCurrent: () => Float32Array | null;
+  retainTimeline: () => () => void;
+  getTimeline: () => WaterfallTimeline;
+  subscribe: (
+    listener: (row: Float32Array, frame: WaterfallSourceFrame) => void,
+    window?: WaterfallTimelineWindow,
+  ) => () => void;
 }
 
 /** Capture a viewport in the row as it arrives, for accretive stacking. */
@@ -68,50 +84,6 @@ export const cropAccretiveWaterfallRow = (
   return result;
 };
 
-/** Retain rows after their arrival-time transform, independently per view. */
-export const createAccretiveWaterfallFeed = (
-  source: WaterfallSourceFeed,
-  transform: (row: Float32Array, frame?: WaterfallSourceFrame) => Float32Array,
-): WaterfallSourceFeed => {
-  const rows: Array<{ row: Float32Array; frame?: WaterfallSourceFrame }> = [];
-  const listeners = new Set<
-    (row: Float32Array, frame?: WaterfallSourceFrame) => void
-  >();
-  let unsubscribeSource: (() => void) | null = null;
-  let lastGeneration = 0;
-
-  return {
-    replayHistory: true,
-    getCurrent: () => {
-      const current = rows[rows.length - 1]?.row;
-      if (current) return current;
-      const row = source.getCurrent();
-      return row ? transform(row) : null;
-    },
-    subscribe: (listener) => {
-      listeners.add(listener);
-      for (const entry of rows) listener(entry.row, entry.frame);
-      if (!unsubscribeSource) {
-        unsubscribeSource = source.subscribe((row, frame) => {
-          if (frame && frame.generation <= lastGeneration) return;
-          if (frame) lastGeneration = frame.generation;
-          const transformed = transform(row, frame);
-          rows.push({ row: transformed, frame });
-          if (rows.length > WATERFALL_SOURCE_HISTORY_ROWS) rows.shift();
-          for (const current of listeners) current(transformed, frame);
-        });
-      }
-      return () => {
-        listeners.delete(listener);
-        if (listeners.size === 0) {
-          unsubscribeSource?.();
-          unsubscribeSource = null;
-        }
-      };
-    },
-  };
-};
-
 interface SourceBuffer {
   sourceRef: WaterfallFrameRef;
   rows: Array<WaterfallSourceFrame | null>;
@@ -123,6 +95,10 @@ interface SourceBuffer {
   animationFrame: number | null;
   unsubscribeFrameArrival: (() => void) | null;
   lastUsedAt: number;
+  owners: number;
+  timeline: WaterfallTimeline | null;
+  deriveVariance: ReturnType<typeof createVarianceProjector>;
+  varianceGeometry: string | null;
 }
 
 const sourceBuffers = new Map<string, SourceBuffer>();
@@ -178,6 +154,10 @@ const createSourceBuffer = (sourceRef: WaterfallFrameRef): SourceBuffer => ({
   animationFrame: null,
   unsubscribeFrameArrival: null,
   lastUsedAt: performance.now(),
+  owners: 0,
+  timeline: null,
+  deriveVariance: createVarianceProjector(),
+  varianceGeometry: null,
 });
 
 const getSourceBuffer = (
@@ -188,7 +168,7 @@ const getSourceBuffer = (
   if (!buffer) {
     if (sourceBuffers.size >= MAX_SOURCE_BUFFERS) {
       const idleBuffers = [...sourceBuffers.entries()]
-        .filter(([, candidate]) => candidate.listeners.size === 0)
+        .filter(([, candidate]) => !isCollecting(candidate))
         .sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt);
       const oldestIdle = idleBuffers[0];
       if (oldestIdle) sourceBuffers.delete(oldestIdle[0]);
@@ -235,10 +215,19 @@ const appendLatestFrame = (
     phaseDegrees[index] = Math.atan2(imagValue, realValue) * radiansToDegrees;
   }
 
-  const parsedTimestamp = Number(frame.timestamp);
+  const timestampMs =
+    typeof frame.timestamp === "number" && Number.isFinite(frame.timestamp)
+      ? frame.timestamp
+      : Date.now();
+  const geometry = `${frame.stream_epoch ?? ""}:${frame.center_frequency_hz ?? ""}:${frame.sample_rate ?? ""}`;
+  if (geometry !== buffer.varianceGeometry) {
+    buffer.deriveVariance = createVarianceProjector();
+    buffer.varianceGeometry = geometry;
+  }
   const row: WaterfallSourceFrame = {
     levelDb,
     phaseDegrees,
+    varianceDb: buffer.deriveVariance(levelDb, timestampMs),
     centerFrequencyHz:
       typeof frame.center_frequency_hz === "number" &&
       Number.isFinite(frame.center_frequency_hz)
@@ -250,9 +239,7 @@ const appendLatestFrame = (
       frame.sample_rate > 0
         ? frame.sample_rate
         : null,
-    timestampMs: Number.isFinite(parsedTimestamp)
-      ? parsedTimestamp
-      : performance.now(),
+    timestampMs,
     generation: ++buffer.generation,
   };
   const writeIndex = (buffer.start + buffer.count) % buffer.rows.length;
@@ -263,6 +250,7 @@ const appendLatestFrame = (
     buffer.rows[writeIndex] = row;
     buffer.count += 1;
   }
+  buffer.timeline = null;
   return row;
 };
 
@@ -275,8 +263,22 @@ const getOrderedRows = (buffer: SourceBuffer): WaterfallSourceFrame[] => {
   return ordered;
 };
 
+const isCollecting = (buffer: SourceBuffer) =>
+  buffer.owners > 0 || buffer.listeners.size > 0;
+
+const stopIfIdle = (buffer: SourceBuffer) => {
+  buffer.lastUsedAt = performance.now();
+  if (isCollecting(buffer)) return;
+  if (buffer.animationFrame !== null) {
+    window.cancelAnimationFrame(buffer.animationFrame);
+    buffer.animationFrame = null;
+  }
+  buffer.unsubscribeFrameArrival?.();
+  buffer.unsubscribeFrameArrival = null;
+};
+
 const startSourcePolling = (buffer: SourceBuffer) => {
-  if (buffer.animationFrame !== null || buffer.listeners.size === 0) return;
+  if (buffer.animationFrame !== null || !isCollecting(buffer)) return;
 
   const publishLatest = () => {
     const row = appendLatestFrame(buffer);
@@ -287,15 +289,98 @@ const startSourcePolling = (buffer: SourceBuffer) => {
   buffer.unsubscribeFrameArrival = subscribeFrameArrivals(publishLatest);
 
   const tick = () => {
-    if (buffer.listeners.size === 0) {
+    if (!isCollecting(buffer)) {
       buffer.animationFrame = null;
       return;
     }
     publishLatest();
-    buffer.animationFrame = window.requestAnimationFrame(tick);
+    if (isCollecting(buffer)) {
+      buffer.animationFrame = window.requestAnimationFrame(tick);
+    }
   };
 
   buffer.animationFrame = window.requestAnimationFrame(tick);
+};
+
+const createVarianceProjector = () => {
+  let varianceMean = new Float32Array(0);
+  let variancePower = new Float32Array(0);
+  let varianceTrail = new Float32Array(0);
+  let hasVarianceBaseline = false;
+  let lastTimestampMs: number | null = null;
+
+  return (levelDb: Float32Array, timestampMs: number) => {
+    if (varianceMean.length !== levelDb.length) {
+      varianceMean = new Float32Array(levelDb.length);
+      variancePower = new Float32Array(levelDb.length);
+      varianceTrail = new Float32Array(levelDb.length);
+      hasVarianceBaseline = false;
+      lastTimestampMs = null;
+    }
+    const timestampDeltaSeconds =
+      lastTimestampMs === null
+        ? 0
+        : (timestampMs - lastTimestampMs) / 1000;
+    const elapsedSeconds =
+      lastTimestampMs === null
+        ? 0
+        : timestampDeltaSeconds > 0
+          ? Math.min(2, timestampDeltaSeconds)
+          : 1 / 30;
+    lastTimestampMs = timestampMs;
+    const row = new Float32Array(levelDb.length);
+    if (!hasVarianceBaseline) {
+      varianceMean.set(levelDb);
+      hasVarianceBaseline = true;
+    } else {
+      const smoothing =
+        1 - Math.exp(-elapsedSeconds / VARIANCE_TIME_CONSTANT_SECONDS);
+      const trailDecay = Math.exp(
+        (-Math.LN2 * elapsedSeconds) / VARIANCE_TRAIL_HALF_LIFE_SECONDS,
+      );
+      for (let index = 0; index < levelDb.length; index++) {
+        const delta = levelDb[index] - varianceMean[index];
+        varianceMean[index] += smoothing * delta;
+        variancePower[index] =
+          (1 - smoothing) *
+          (variancePower[index] + smoothing * delta * delta);
+        const standardDeviationDb = Math.sqrt(variancePower[index]);
+        varianceTrail[index] = Math.min(
+          30,
+          Math.max(standardDeviationDb, varianceTrail[index] * trailDecay),
+        );
+        row[index] = varianceTrail[index];
+      }
+    }
+    return row;
+  };
+};
+
+/** Count retained rows in equal time bins. Gaps remain visible as empty bins. */
+const getTimeline = (buffer: SourceBuffer): WaterfallTimeline => {
+  if (buffer.timeline) return buffer.timeline;
+  const rows = getOrderedRows(buffer);
+  let startTimeMs = Infinity;
+  let endTimeMs = -Infinity;
+  for (const { timestampMs } of rows) {
+    startTimeMs = Math.min(startTimeMs, timestampMs);
+    endTimeMs = Math.max(endTimeMs, timestampMs);
+  }
+  const histogram = Array<number>(32).fill(0);
+  const span = Math.max(1, endTimeMs - startTimeMs);
+  for (const { timestampMs } of rows) {
+    const bin = Math.min(
+      histogram.length - 1,
+      Math.floor(((timestampMs - startTimeMs) / span) * histogram.length),
+    );
+    histogram[bin]++;
+  }
+  return (buffer.timeline = {
+    rows,
+    startTimeMs: rows.length ? startTimeMs : null,
+    endTimeMs: rows.length ? endTimeMs : null,
+    histogram,
+  });
 };
 
 export const createWaterfallSourceFeed = (
@@ -303,112 +388,52 @@ export const createWaterfallSourceFeed = (
   sourceRef: WaterfallFrameRef,
   view: WaterfallSourceView,
   levelOffsetDb = 0,
-): WaterfallSourceFeed => {
-  const buffer = getSourceBuffer(sourceKey, sourceRef);
-  const transformedRows = new Map<number, Float32Array>();
-  let varianceMean = new Float32Array(0);
-  let variancePower = new Float32Array(0);
-  let varianceTrail = new Float32Array(0);
-  let hasVarianceBaseline = false;
-  let lastTimestampMs: number | null = null;
-
+): WaterfallTimelineFeed => {
   const transformRow = (frame: WaterfallSourceFrame): Float32Array => {
-    const cached = transformedRows.get(frame.generation);
-    if (cached) return cached;
-
-    let row: Float32Array;
-    if (view === "phase") {
-      row = frame.phaseDegrees;
-    } else if (view === "variance") {
-      if (varianceMean.length !== frame.levelDb.length) {
-        varianceMean = new Float32Array(frame.levelDb.length);
-        variancePower = new Float32Array(frame.levelDb.length);
-        varianceTrail = new Float32Array(frame.levelDb.length);
-        hasVarianceBaseline = false;
-        lastTimestampMs = null;
-      }
-      const timestampDeltaSeconds =
-        lastTimestampMs === null
-          ? 0
-          : (frame.timestampMs - lastTimestampMs) / 1000;
-      const elapsedSeconds =
-        lastTimestampMs === null
-          ? 0
-          : timestampDeltaSeconds > 0
-            ? Math.min(2, timestampDeltaSeconds)
-            : 1 / 30;
-      lastTimestampMs = frame.timestampMs;
-      row = new Float32Array(frame.levelDb.length);
-      if (!hasVarianceBaseline) {
-        varianceMean.set(frame.levelDb);
-        hasVarianceBaseline = true;
-      } else {
-        const smoothing =
-          1 - Math.exp(-elapsedSeconds / VARIANCE_TIME_CONSTANT_SECONDS);
-        const trailDecay = Math.exp(
-          (-Math.LN2 * elapsedSeconds) / VARIANCE_TRAIL_HALF_LIFE_SECONDS,
-        );
-        for (let index = 0; index < frame.levelDb.length; index++) {
-          const delta = frame.levelDb[index] - varianceMean[index];
-          varianceMean[index] += smoothing * delta;
-          variancePower[index] =
-            (1 - smoothing) *
-            (variancePower[index] + smoothing * delta * delta);
-          const standardDeviationDb = Math.sqrt(variancePower[index]);
-          varianceTrail[index] = Math.min(
-            30,
-            Math.max(standardDeviationDb, varianceTrail[index] * trailDecay),
-          );
-          row[index] = varianceTrail[index];
-        }
-      }
-    } else if (levelOffsetDb === 0) {
-      row = frame.levelDb;
-    } else {
-      row = new Float32Array(frame.levelDb.length);
-      for (let index = 0; index < frame.levelDb.length; index++) {
-        row[index] = frame.levelDb[index] + levelOffsetDb;
-      }
-    }
-
-    transformedRows.set(frame.generation, row);
-    if (transformedRows.size > WATERFALL_SOURCE_HISTORY_ROWS) {
-      const oldestGeneration = transformedRows.keys().next().value;
-      if (oldestGeneration !== undefined)
-        transformedRows.delete(oldestGeneration);
-    }
-    return row;
+    if (view === "phase") return frame.phaseDegrees;
+    if (view === "variance") return frame.varianceDb;
+    if (levelOffsetDb === 0) return frame.levelDb;
+    return frame.levelDb.map((level) => level + levelOffsetDb);
   };
 
   return {
     replayHistory: true,
+    getTimeline: () => getTimeline(getSourceBuffer(sourceKey, sourceRef)),
+    retainTimeline: () => {
+      const buffer = getSourceBuffer(sourceKey, sourceRef);
+      if (!isCollecting(buffer)) appendLatestFrame(buffer);
+      buffer.owners++;
+      startSourcePolling(buffer);
+      let retained = true;
+      return () => {
+        if (!retained) return;
+        retained = false;
+        buffer.owners--;
+        stopIfIdle(buffer);
+      };
+    },
     getCurrent: () => {
-      if (view === "variance") return null;
-      const latest = buffer.count
+      const buffer = sourceBuffers.get(sourceKey);
+      const latest = buffer?.count
         ? buffer.rows[(buffer.start + buffer.count - 1) % buffer.rows.length]
         : null;
       return latest ? transformRow(latest) : null;
     },
-    subscribe: (listener) => {
-      if (buffer.listeners.size === 0) appendLatestFrame(buffer);
-      for (const row of getOrderedRows(buffer))
-        listener(transformRow(row), row);
+    subscribe: (listener, { afterGeneration = 0, endGeneration } = {}) => {
+      const buffer = getSourceBuffer(sourceKey, sourceRef);
+      if (!isCollecting(buffer)) appendLatestFrame(buffer);
       const onFrame = (frame: WaterfallSourceFrame) => {
+        if (frame.generation <= afterGeneration) return;
+        if (endGeneration !== undefined && frame.generation > endGeneration) return;
         listener(transformRow(frame), frame);
       };
+      for (const row of getOrderedRows(buffer)) onFrame(row);
+      if (endGeneration !== undefined) return () => {};
       buffer.listeners.add(onFrame);
       startSourcePolling(buffer);
       return () => {
         buffer.listeners.delete(onFrame);
-        buffer.lastUsedAt = performance.now();
-        if (buffer.listeners.size === 0 && buffer.animationFrame !== null) {
-          window.cancelAnimationFrame(buffer.animationFrame);
-          buffer.animationFrame = null;
-        }
-        if (buffer.listeners.size === 0) {
-          buffer.unsubscribeFrameArrival?.();
-          buffer.unsubscribeFrameArrival = null;
-        }
+        stopIfIdle(buffer);
       };
     },
   };
