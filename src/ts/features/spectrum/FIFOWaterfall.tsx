@@ -352,6 +352,7 @@ export const FIFOWaterfall = memo<FIFOWaterfallProps>(
     }, [colormap]);
 
     const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
+    const captureHistoryCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const captureBufferRef = useRef<Uint8ClampedArray | null>(null);
     const captureResampledRef = useRef<Float32Array | null>(null);
     const captureCanvasRendererRef = useRef<FifoWaterfall2DRenderer | null>(
@@ -375,6 +376,7 @@ export const FIFOWaterfall = memo<FIFOWaterfallProps>(
       const buffer = captureBufferRef.current;
       fillWaterfallBuffer(buffer, renderWidth, renderHeight);
       const resampled = captureResampledRef.current;
+      let replayedRows = 0;
       waveformFeed.subscribe((row) => {
         const selected = selectWaterfallBinSubset(
           row,
@@ -397,16 +399,27 @@ export const FIFOWaterfall = memo<FIFOWaterfallProps>(
           fftMax,
           colormapLut,
         );
+        replayedRows++;
       })();
       const canvas =
         captureCanvasRef.current ?? document.createElement("canvas");
       captureCanvasRef.current = canvas;
       if (canvas.width !== renderWidth) canvas.width = renderWidth;
       if (canvas.height !== renderHeight) canvas.height = renderHeight;
+      const historyCanvas =
+        captureHistoryCanvasRef.current ?? document.createElement("canvas");
+      captureHistoryCanvasRef.current = historyCanvas;
+      if (historyCanvas.width !== renderWidth) {
+        historyCanvas.width = renderWidth;
+      }
+      if (historyCanvas.height !== renderHeight) {
+        historyCanvas.height = renderHeight;
+      }
+      const historyContext = historyCanvas.getContext("2d");
       const context = canvas.getContext("2d");
-      if (!context) return null;
+      if (!historyContext || !context) return null;
       captureCanvasRendererRef.current!.draw(
-        context,
+        historyContext,
         renderWidth,
         renderHeight,
         buffer,
@@ -415,6 +428,29 @@ export const FIFOWaterfall = memo<FIFOWaterfallProps>(
         effectiveHistoryFill === "immutable" ? historyZoom : 1,
         effectiveHistoryFill === "immutable" ? historyPan : 0,
       );
+
+      // The source feed retains 512 rows, while a high-DPI canvas can be
+      // taller. Scale its available history over the capture so the fast
+      // snapshot does not leave a permanent blank tail below the retained rows.
+      const populatedHeight = Math.min(renderHeight, replayedRows);
+      context.setTransform(1, 0, 0, 1, 0, 0);
+      context.clearRect(0, 0, renderWidth, renderHeight);
+      context.imageSmoothingEnabled = false;
+      if (populatedHeight > 0 && populatedHeight < renderHeight) {
+        context.drawImage(
+          historyCanvas,
+          0,
+          0,
+          renderWidth,
+          populatedHeight,
+          0,
+          0,
+          renderWidth,
+          renderHeight,
+        );
+      } else {
+        context.drawImage(historyCanvas, 0, 0);
+      }
       return canvas;
     }, [
       waveformFeed,
