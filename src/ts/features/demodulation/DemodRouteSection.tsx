@@ -55,6 +55,7 @@ import {
   type DemodFlowViewport,
   type PersistedDemodFlowViewport,
 } from "@n-apt/demodulation/react-flow/flows/demodFlowModel";
+import { useActiveWaterfallTimeline } from "@n-apt/demodulation/react-flow/nodes/useWaterfallTimelineSource";
 // Removed local buildDemodFlowGraph call
 
 const VisibleFrequencyRangeContext = React.createContext<{
@@ -1625,6 +1626,7 @@ const DemodRouteSectionInner: React.FC = () => {
 
 // Main component uses the top-level ReactFlowProvider from AppRoutes.
 export const DemodRouteSection: React.FC = () => {
+  useActiveWaterfallTimeline();
   return <DemodRouteSectionInner />;
 };
 

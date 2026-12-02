@@ -587,7 +587,19 @@ export const FIFOWaterfall = memo<FIFOWaterfallProps>(
             historyZoom: effectiveHistoryFill === "immutable" ? historyZoom : 1,
             historyPan: effectiveHistoryFill === "immutable" ? historyPan : 0,
             binSubset,
-            onReady: () => liveDrawRef.current?.(renderWaveform, true),
+            onReady: () => {
+              if (waveformFeed?.replayHistory) {
+                // Draw attempts during pipeline initialization leave no rows
+                // in the texture. Refill it from the current source window.
+                hasDrawnWaveformRef.current = false;
+                const unsubscribe = waveformFeed.subscribe((row) => {
+                  liveDrawRef.current?.(row, true);
+                });
+                unsubscribe();
+              } else {
+                liveDrawRef.current?.(renderWaveform, true);
+              }
+            },
             onError: () => {
               const error = getLastError();
               setRendererError(error);

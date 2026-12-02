@@ -6,6 +6,7 @@ import React, {
   useState,
 } from "react";
 import styled from "styled-components";
+import { useWaterfallTimelineKey } from "./useWaterfallTimelineSource";
 import { Lock, Unlock } from "lucide-react";
 import { useAppSelector } from "@n-apt/redux";
 import { selectActiveSourceDerivedState } from "@n-apt/redux/selectors/performanceSelectors";
@@ -544,20 +545,20 @@ export const AmplitudeWaterfallNode: React.FC<AmplitudeWaterfallNodeProps> = ({
     () => (sourceMode === "file" ? fileFrameRuntime.ref : activeLiveFrameRef),
     [activeLiveFrameRef, sourceMode],
   );
+  const timelineKey = useWaterfallTimelineKey(sourceMode, amplitudeSourceRef);
   const amplitudeFeed = useMemo(
     () =>
       createWaterfallSourceFeed(
-        `${sourceMode}:${activeSourceId ?? "none"}:active`,
+        timelineKey,
         amplitudeSourceRef,
         isVarianceMode ? "variance" : "level",
         powerScale === "dBm" ? 30 : 0,
       ),
     [
-      activeSourceId,
       amplitudeSourceRef,
       isVarianceMode,
       powerScale,
-      sourceMode,
+      timelineKey,
     ],
   );
 
@@ -668,7 +669,7 @@ export const AmplitudeWaterfallNode: React.FC<AmplitudeWaterfallNodeProps> = ({
         <CanvasRow>
           <WaterfallPlot>
             <FIFOWaterfall
-              key={`${sourceMode}:${activeSourceId ?? "none"}:${fftSize}:${waterfallTheme}:${displayMode}:${waterfallDbMin}:${waterfallDbMax}`}
+              key={`${timelineKey}:${fftSize}:${waterfallTheme}:${displayMode}:${waterfallDbMin}:${waterfallDbMax}`}
               width={NODE_WIDTH - CONTROL_RAIL_WIDTH}
               height={NODE_HEIGHT}
               waveform={amplitudeFeed.getCurrent()}

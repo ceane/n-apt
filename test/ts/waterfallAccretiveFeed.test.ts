@@ -1,11 +1,68 @@
 import {
-  createAccretiveWaterfallFeed,
   createWaterfallSourceFeed,
   cropAccretiveWaterfallRow,
 } from "@n-apt/demodulation/react-flow/nodes/waterfallSourceBuffer";
 import { notifyFrameArrival } from "@n-apt/app/infrastructure/visualization/frameArrivalRuntime";
 
-describe("accretive waterfall history", () => {
+describe("shared waterfall history", () => {
+  it("collects before a node opens and lets nodes read different points in the same timeline", () => {
+    const frame = {
+      iq_data: new Uint8Array(8192).fill(128),
+      sequence: 1,
+      timestamp: 1000,
+      center_frequency_hz: 356000,
+      sample_rate: 200000,
+    };
+    const ref = { current: frame };
+    const source = createWaterfallSourceFeed("timeline-reader-test", ref, "level");
+    const stop = source.retainTimeline();
+    frame.sequence++;
+    frame.timestamp += 100;
+    notifyFrameArrival();
+    const phase = createWaterfallSourceFeed("timeline-reader-test", ref, "phase");
+    const readHistory = jest.fn();
+    const readLive = jest.fn();
+    const stopHistory = phase.subscribe(readHistory, { endGeneration: 1 });
+    const stopLive = source.subscribe(readLive);
+    try {
+      frame.sequence++;
+      frame.timestamp += 400;
+      notifyFrameArrival();
+      expect(readHistory.mock.calls.map(([, row]) => row.generation)).toEqual([1]);
+      expect(readLive.mock.calls.map(([, row]) => row.generation)).toEqual([1, 2, 3]);
+      const variance = createWaterfallSourceFeed(
+        "timeline-reader-test",
+        ref,
+        "variance",
+      );
+      const readAfterCursor = jest.fn();
+      const stopCursor = variance.subscribe(readAfterCursor, {
+        afterGeneration: 2,
+        endGeneration: 3,
+      });
+      stopCursor();
+      expect(readAfterCursor).toHaveBeenCalledWith(
+        source.getTimeline().rows[2].varianceDb,
+        source.getTimeline().rows[2],
+      );
+      expect(phase.getTimeline()).toBe(source.getTimeline());
+      expect(source.getTimeline().rows.map(({ generation }) => generation)).toEqual([1, 2, 3]);
+      expect(source.getTimeline()).toMatchObject({
+        startTimeMs: 1000,
+        endTimeMs: 1500,
+      });
+      const { histogram } = source.getTimeline();
+      expect(histogram[0]).toBe(1);
+      expect(histogram[16]).toBe(0);
+      expect(histogram[31]).toBe(1);
+      expect(histogram.reduce((sum, count) => sum + count, 0)).toBe(3);
+    } finally {
+      stopHistory();
+      stopLive();
+      stop();
+    }
+  });
+
   it("retains the frame frequency and detects a retune with unchanged samples", () => {
     const request = jest
       .spyOn(window, "requestAnimationFrame")
@@ -53,45 +110,6 @@ describe("accretive waterfall history", () => {
     cancel.mockRestore();
     expect(centers).toEqual([356000, 357000]);
     expect(phaseCenters).toEqual(centers);
-  });
-
-  it("retains each row with the viewport used when it arrived", () => {
-    const rows: Array<{ row: Float32Array; generation: number }> = [];
-    let deliver: ((row: Float32Array, frame: any) => void) | undefined;
-    const source = {
-      replayHistory: true as const,
-      getCurrent: () => rows[rows.length - 1]?.row ?? null,
-      subscribe: (listener: (row: Float32Array, frame: any) => void) => {
-        deliver = listener;
-        for (const entry of rows)
-          listener(entry.row, { generation: entry.generation });
-        return () => {
-          deliver = undefined;
-        };
-      },
-    };
-    let zoom = 1;
-    const feed = createAccretiveWaterfallFeed(source, (row) =>
-      cropAccretiveWaterfallRow(row, zoom, 0, 8),
-    );
-    const add = (generation: number) => {
-      const row = Float32Array.from([0, 1, 2, 3, 4, 5, 6, 7]);
-      rows.push({ row, generation });
-      deliver?.(row, { generation });
-    };
-    const received: number[][] = [];
-    const unsubscribe = feed.subscribe((row) => received.push(Array.from(row)));
-    add(1);
-    zoom = 2;
-    add(2);
-    unsubscribe();
-    const replayed: number[][] = [];
-    feed.subscribe((row) => replayed.push(Array.from(row)));
-    expect(received).toEqual([
-      [0, 1, 2, 3, 4, 5, 6, 7],
-      [2, 3, 4, 5],
-    ]);
-    expect(replayed).toEqual(received);
   });
 
   it("crops around the panned center", () => {

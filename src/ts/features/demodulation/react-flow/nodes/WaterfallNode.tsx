@@ -6,6 +6,7 @@ import React, {
   useRef,
 } from "react";
 import styled from "styled-components";
+import { useWaterfallTimelineKey } from "./useWaterfallTimelineSource";
 import {
   fileFrameRuntime,
   getLiveFrameRefForSource,
@@ -67,7 +68,6 @@ import {
 import { useVfoTuner } from "@n-apt/demodulation/react-flow/nodes/useVfoTuner";
 import { shouldApplyNonHardwareSourcePattern } from "@n-apt/layout/rendering/nonHardwarePattern";
 import {
-  createAccretiveWaterfallFeed,
   createWaterfallSourceFeed,
   cropAccretiveWaterfallRow,
   type WaterfallSourceFrame,
@@ -746,15 +746,16 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
     () => (sourceMode === "file" ? fileFrameRuntime.ref : roleLiveFrameRef),
     [roleLiveFrameRef, sourceMode],
   );
+  const timelineKey = useWaterfallTimelineKey(sourceMode, waterfallSourceRef);
   const sharedWaterfallFeed = useMemo(
     () =>
       createWaterfallSourceFeed(
-        `${sourceMode}:${roleSourceId ?? "none"}:${data.sourceRole === "tx" ? "tx" : "active"}`,
+        timelineKey,
         waterfallSourceRef,
         "level",
         powerScale === "dBm" ? 30 : 0,
       ),
-    [data.sourceRole, powerScale, roleSourceId, sourceMode, waterfallSourceRef],
+    [powerScale, timelineKey, waterfallSourceRef],
   );
 
   useEffect(() => {
@@ -1275,35 +1276,26 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
       ? transformWaveform(displayWaveform)
       : accretiveTransformRef.current(displayWaveform)
     : displayWaveform;
-  const accretiveFeed = useMemo(
-    () =>
-      liveWaveformFeed
-        ? createAccretiveWaterfallFeed(liveWaveformFeed, (row, frame) =>
-            accretiveTransformRef.current(row, frame),
-          )
-        : undefined,
-    [liveWaveformFeed],
-  );
+  const rowTransformRef = useRef<
+    (row: Float32Array, frame?: WaterfallSourceFrame) => Float32Array
+  >(transformWaveform);
+  rowTransformRef.current = data.analysisOptions
+    ? transformWaveform
+    : accretiveTransformRef.current;
   const transformedWaveformFeed = useMemo(() => {
-    if (!data.analysisOptions) return accretiveFeed;
-    if (!liveWaveformFeed) return liveWaveformFeed;
+    if (!liveWaveformFeed) return undefined;
     return {
-      replayHistory: liveWaveformFeed.replayHistory,
+      replayHistory: true as const,
       getCurrent: () => {
-        const current = liveWaveformFeed.getCurrent();
-        return current ? transformWaveform(current) : null;
+        const row = liveWaveformFeed.getCurrent();
+        return row ? rowTransformRef.current(row) : null;
       },
-      subscribe: (listener: (nextWaveform: Float32Array) => void) =>
-        liveWaveformFeed.subscribe((nextWaveform: Float32Array) =>
-          listener(transformWaveform(nextWaveform)),
+      subscribe: (listener: (row: Float32Array) => void) =>
+        liveWaveformFeed.subscribe((row, frame) =>
+          listener(rowTransformRef.current(row, frame)),
         ),
     };
-  }, [
-    accretiveFeed,
-    data.analysisOptions,
-    liveWaveformFeed,
-    transformWaveform,
-  ]);
+  }, [liveWaveformFeed]);
   const displayZoomedFrequencyRange = useMemo(
     () => zoomedFrequencyRange,
     [zoomedFrequencyRange],
@@ -1434,7 +1426,7 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
               />
             )}
             <FIFOWaterfall
-              key={`${waterfallSessionKey}:${waterfallDbMin}:${waterfallDbMax}:${waterfallTheme}:${binSubset.mode}:${binSubset.parity}`}
+              key={`${timelineKey}:${waterfallSessionKey}:${waterfallDbMin}:${waterfallDbMax}:${waterfallTheme}:${binSubset.mode}:${binSubset.parity}`}
               width={WATERFALL_NODE_WIDTH - WATERFALL_CONTROL_RAIL_WIDTH}
               height={WATERFALL_NODE_HEIGHT}
               waveform={

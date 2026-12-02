@@ -475,6 +475,56 @@ describe("FIFOWaterfall", () => {
     expect(drawWebGPU).not.toHaveBeenCalled();
   });
 
+  it("replays retained rows after the WebGPU pipeline becomes ready", async () => {
+    const { __mockDrawWebGPUFIFOWaterfall: drawWebGPU } = jest.requireMock(
+      "@n-apt/spectrum/hooks/useDrawWebGPUFIFOWaterfall",
+    ) as { __mockDrawWebGPUFIFOWaterfall: jest.Mock };
+    const previousGpu = Object.getOwnPropertyDescriptor(navigator, "gpu");
+    Object.defineProperty(navigator, "gpu", {
+      configurable: true,
+      value: {
+        requestAdapter: async () => ({ requestDevice: async () => ({}) }),
+        getPreferredCanvasFormat: () => "bgra8unorm",
+      },
+    });
+    const rows = [Float32Array.of(-80), Float32Array.of(-60)];
+    const waveformFeed = {
+      getCurrent: () => rows[1],
+      replayHistory: true,
+      subscribe: (listener: (row: Float32Array) => void) => {
+        rows.forEach(listener);
+        return () => {};
+      },
+    };
+    drawWebGPU.mockClear().mockReturnValue(true);
+    try {
+      render(
+        <ThemeProvider theme={mockTheme}>
+          <FIFOWaterfall
+            width={320}
+            height={180}
+            waveform={null}
+            waveformFeed={waveformFeed}
+            frequencyRange={{ min: 0, max: 1 }}
+            retuneSmear={1}
+            isPaused={false}
+            isVisible
+            performScalarResampling={(data) => data}
+          />
+        </ThemeProvider>,
+      );
+      await waitFor(() => expect(drawWebGPU).toHaveBeenCalled());
+      const onReady = drawWebGPU.mock.lastCall?.[0].onReady;
+      drawWebGPU.mockClear();
+      act(() => onReady());
+      expect(drawWebGPU.mock.calls.map(([options]) => options.fftData)).toEqual(rows);
+    } finally {
+      drawWebGPU.mockReturnValue(false);
+      if (previousGpu) Object.defineProperty(navigator, "gpu", previousGpu);
+      else Reflect.deleteProperty(navigator, "gpu");
+    }
+  });
+
   it("waits for WebGPU initialization before acquiring a 2D fallback context", async () => {
     const { __mockDrawWebGPUFIFOWaterfall: drawWebGPU } = jest.requireMock(
       "@n-apt/spectrum/hooks/useDrawWebGPUFIFOWaterfall",

@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import styled from "styled-components";
+import { useWaterfallTimelineKey } from "./useWaterfallTimelineSource";
 import { useAppSelector } from "@n-apt/redux";
 import { selectActiveSourceDerivedState } from "@n-apt/redux/selectors/performanceSelectors";
 import { shouldApplyNonHardwareSourcePattern } from "@n-apt/layout/rendering/nonHardwarePattern";
@@ -466,14 +467,15 @@ export const PhaseWaterfallNode: React.FC<PhaseWaterfallNodeProps> = ({
     () => (sourceMode === "file" ? fileFrameRuntime.ref : activeLiveFrameRef),
     [activeLiveFrameRef, sourceMode],
   );
+  const timelineKey = useWaterfallTimelineKey(sourceMode, phaseSourceRef);
   const phaseFeed = useMemo(
     () =>
       createWaterfallSourceFeed(
-        `${sourceMode}:${activeSourceId ?? "none"}:active`,
+        timelineKey,
         phaseSourceRef,
         "phase",
       ),
-    [activeSourceId, phaseSourceRef, sourceMode],
+    [phaseSourceRef, timelineKey],
   );
 
   const performScalarResampling = useMemo(
@@ -556,7 +558,7 @@ export const PhaseWaterfallNode: React.FC<PhaseWaterfallNodeProps> = ({
         <CanvasRow>
           <WaterfallPlot>
             <FIFOWaterfall
-              key={`${sourceMode}:${activeSourceId ?? "none"}:${fftSize}:${phaseDbMin}:${phaseDbMax}`}
+              key={`${timelineKey}:${fftSize}:${phaseDbMin}:${phaseDbMax}`}
               width={NODE_WIDTH - WATERFALL_CONTROL_RAIL_WIDTH}
               height={NODE_HEIGHT}
               waveform={phaseFeed.getCurrent()}
