@@ -1,14 +1,36 @@
 import React, { useEffect, useRef, useState } from "react";
-import styled from "styled-components";
+import styled, { useTheme } from "styled-components";
+import { Lock, Unlock } from "lucide-react";
 import { useAppSelector } from "@n-apt/redux";
 import { selectActiveSourceDerivedState } from "@n-apt/redux/selectors/performanceSelectors";
-import { formatFrequency } from "@n-apt/math/frequency";
+import { selectActiveSource } from "@n-apt/redux/selectors/performanceSelectors";
 import { fileFrameRuntime } from "@n-apt/app/infrastructure/visualization/frameRuntime";
 import { useActivePresentationFrameRef } from "@n-apt/app/infrastructure/visualization/useActivePresentationFrame";
+import { Vfo } from "@n-apt/layout/vfo/Vfo";
+import { EditableCenterFrequency } from "@n-apt/ui/EditableCenterFrequency";
+import { VisualizerSliders } from "@n-apt/spectrum/public/FIFOWaterfall";
+import CanvasPlaceholder from "@n-apt/ui/CanvasPlaceholder";
+import { useLiveSourceLifecycle } from "@n-apt/spectrum/public/liveSourceLifecycle";
+import {
+  useVfoTuner,
+  type VfoTunerPersistedView,
+} from "@n-apt/demodulation/react-flow/nodes/useVfoTuner";
+import { usePersistDemodNodeData } from "@n-apt/demodulation/react-flow/nodes/usePersistDemodNodeData";
+import { useNodeFastSnapshot } from "@n-apt/demodulation/react-flow/nodes/useNodeFastSnapshot";
+import type { AppStyledTheme } from "@n-apt/ui/Theme";
+import { getWaterfallSourceFrequencyRange } from "@n-apt/demodulation/react-flow/nodes/waterfallView";
+import {
+  WATERFALL_CONTROL_RAIL_WIDTH,
+  WATERFALL_NODE_HEIGHT,
+  WATERFALL_NODE_WIDTH,
+} from "@n-apt/demodulation/react-flow/nodes/waterfallLayout";
 import {
   adjustIqPlaneZoom,
+  composeIqPlaneSnapshotCanvas,
   configureCanvasForDpr,
   formatSampleRate,
+  MAX_IQ_PLANE_ZOOM,
+  MIN_IQ_PLANE_ZOOM,
   projectIqSamples,
   resolveIqPlaneMetadata,
   type IqPlaneMetadata,
@@ -16,24 +38,36 @@ import {
 } from "./iqPlanePlot";
 
 type IQFrame = {
+  source_id?: string | null;
   iq_data?: Uint8Array | null;
   sample_rate?: number | null;
   center_frequency_hz?: number | null;
 };
 
 interface IQPlaneNodeProps {
-  data?: { label?: React.ReactNode };
+  id?: string;
+  data?: {
+    label?: React.ReactNode;
+    vfoZoom?: number;
+    vfoPanHz?: number;
+    vfoFrequencyHz?: number;
+    vfoIsLocked?: boolean;
+    fastSnapshotShowStats?: boolean;
+  };
+  frequencyRange?: { min: number; max: number } | null;
 }
 
-const NODE_WIDTH = 560;
-const NODE_HEIGHT = 400;
+const NODE_TOTAL_WIDTH = WATERFALL_NODE_WIDTH;
+const NODE_HEIGHT = WATERFALL_NODE_HEIGHT;
 const MAX_PLOTTED_SAMPLES = 1200;
+const NOOP = () => {};
 
 const OuterContainer = styled.div`
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  width: ${NODE_WIDTH}px;
-  min-width: ${NODE_WIDTH}px;
+  width: ${NODE_TOTAL_WIDTH}px;
+  min-width: ${NODE_TOTAL_WIDTH}px;
   height: ${NODE_HEIGHT}px;
   min-height: ${NODE_HEIGHT}px;
   background: ${({ theme }) => theme.colors.background};
@@ -44,12 +78,16 @@ const OuterContainer = styled.div`
 `;
 
 const Header = styled.div`
+  box-sizing: border-box;
+  flex: 0 0 72px;
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 4px;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
   background: ${({ theme }) => theme.colors.surface};
-  padding: 6px 12px;
+  padding: 5px 12px;
   border-bottom: 1px solid ${({ theme }) => theme.colors.border};
 `;
 
@@ -57,120 +95,239 @@ const HeaderTop = styled.div`
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  flex: 1;
+  gap: 12px;
+  min-width: 0;
+`;
+
+const SnapshotActions = styled.div`
+  display: flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 2px;
 `;
 
 const Title = styled.div`
-  color: ${({ theme }) => theme.colors.textPrimary};
+  color: ${({ theme }) => theme.colors.primary};
   font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
+  font-weight: 800;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
-`;
-
-const SourceLabel = styled.div`
-  color: ${({ theme }) => theme.colors.textSecondary};
-  font-size: 10px;
   white-space: nowrap;
 `;
 
-const SourceMetadata = styled.div`
+const HeaderLeft = styled.div`
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 2px;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
   min-width: 0;
+  overflow: hidden;
+`;
+
+const DeviceTitle = styled.div`
+  color: ${({ theme }) => theme.colors.textPrimary};
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+`;
+
+const HeaderMeta = styled.div`
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  min-width: 0;
+`;
+
+const MetaText = styled.div`
+  color: ${({ theme }) => theme.colors.textSecondary};
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+`;
+
+const MetaInfoLabel = styled.span`
+  margin-right: 5px;
+  color: ${({ theme }) => theme.colors.primary};
+`;
+
+const ZoomReadout = styled.div`
+  flex: 0 0 auto;
+  padding: 3px 6px;
+  border: 1px solid ${({ theme }) => theme.colors.primary}55;
+  border-radius: 4px;
+  background: ${({ theme }) => theme.colors.activeBackground};
+  color: ${({ theme }) => theme.colors.primary};
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+`;
+
+const Badge = styled.div`
+  flex: 0 0 auto;
+  background: ${({ theme }) => theme.colors.activeBackground};
+  border: 1px solid ${({ theme }) => theme.colors.primary}33;
+  color: ${({ theme }) => theme.colors.primary};
+  font-size: 8px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-weight: 700;
 `;
 
 const RangeLegend = styled.div`
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 6px;
+  gap: 4px;
   color: ${({ theme }) => theme.colors.textSecondary};
-  font-size: 9px;
+  font-size: 8px;
   line-height: 1;
   white-space: nowrap;
 `;
 
-const RangeLine = styled.span`
-  position: relative;
-  width: 34px;
-  height: 1px;
-  background: ${({ theme }) => theme.colors.textSecondary};
-
-  &::after {
-    position: absolute;
-    top: -3px;
-    left: 50%;
-    width: 1px;
-    height: 7px;
-    background: ${({ theme }) => theme.colors.textSecondary};
-    content: "";
-  }
-`;
-
-const HeaderBottom = styled.div`
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-`;
-
-const ZoomControls = styled.div`
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  color: ${({ theme }) => theme.colors.textSecondary};
-  font-size: 9px;
-`;
-
-const ZoomButton = styled.button`
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 18px;
-  padding: 0;
-  border: 1px solid ${({ theme }) => theme.colors.border};
-  border-radius: 3px;
-  background: ${({ theme }) => theme.colors.background};
-  color: ${({ theme }) => theme.colors.textPrimary};
-  font: inherit;
-  cursor: pointer;
-
-  &:disabled {
-    opacity: 0.45;
-    cursor: default;
-  }
+const RangeBar = styled.span`
+  display: inline-block;
+  width: 48px;
+  height: 8px;
+  border-radius: 2px;
+  background: ${({ theme }) => theme.colors.border};
 `;
 
 const ZoomResetButton = styled.button`
-  padding: 2px 5px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 48px;
+  margin: 0;
+  padding: 10px 8px;
   border: 1px solid ${({ theme }) => theme.colors.border};
-  border-radius: 3px;
-  background: ${({ theme }) => theme.colors.background};
-  color: ${({ theme }) => theme.colors.textSecondary};
-  font: inherit;
+  border-radius: 9px;
+  background: transparent;
+  color: ${({ theme }) => theme.colors.textPrimary};
+  font-family: ${({ theme }) => theme.typography.sans};
+  font-size: 13px;
+  font-weight: 500;
   cursor: pointer;
+
+  &:hover {
+    background: ${({ theme }) => theme.colors.surfaceHover};
+    border-color: ${({ theme }) => theme.colors.border};
+  }
+
+  &:active {
+    transform: scale(0.97);
+  }
 `;
 
-const ZoomReadout = styled.span`
-  min-width: 28px;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-`;
-
-const Plot = styled.div`
-  position: relative;
+const CanvasRow = styled.div`
+  display: flex;
   flex: 1;
   min-height: 0;
+`;
+
+const Viewport = styled.div`
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+`;
+
+const VfoRow = styled.div`
+  display: flex;
+  flex: 0 0 56px;
+  min-width: 0;
+  background: ${({ theme }) => theme.colors.surface};
+`;
+
+const VfoPlot = styled.div`
+  box-sizing: border-box;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+
+  > [data-testid="iq-plane-vfo"] {
+    flex: 1;
+    min-width: 0;
+    height: 56px;
+  }
+`;
+
+const VfoControlSpacer = styled.div`
+  flex: 0 0 ${WATERFALL_CONTROL_RAIL_WIDTH}px;
+  width: ${WATERFALL_CONTROL_RAIL_WIDTH}px;
+`;
+
+const Plot = styled.div<{ $zoomed: boolean; $panning: boolean }>`
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   background: ${({ theme }) => theme.colors.background};
+  cursor: ${({ $panning, $zoomed }) =>
+    $panning ? "grabbing" : $zoomed ? "grab" : "default"};
+  touch-action: none;
+`;
+
+const ControlRail = styled.aside`
+  box-sizing: border-box;
+  width: ${WATERFALL_CONTROL_RAIL_WIDTH}px;
+  flex: 0 0 ${WATERFALL_CONTROL_RAIL_WIDTH}px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 12px 8px;
+  border-left: 1px solid ${({ theme }) => theme.colors.border};
+  background: ${({ theme }) => theme.colors.surface};
+`;
+
+const ZoomControlGroup = styled.div`
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  min-height: 0;
+
+  > div:first-child {
+    flex: 1 1 0;
+    width: 100%;
+    min-height: 0;
+  }
+`;
+
+const HeaderIconButton = styled.button<{ $active?: boolean }>`
+  display: flex;
+  align-items: center;
+  padding: 2px;
+  border: none;
+  background: transparent;
+  color: ${({ theme }) => theme.colors.primary};
+  cursor: pointer;
+  opacity: ${({ $active }) => ($active ? 1 : 0.6)};
+
+  &:hover {
+    opacity: 1;
+  }
 `;
 
 const PlaneCanvas = styled.canvas`
   display: block;
   width: 100%;
   height: 100%;
+  background: ${({ theme }) => theme.colors.background};
 `;
 
 const EmptyState = styled.div`
@@ -188,55 +345,341 @@ const latestFrame = (value: unknown): IQFrame | null => {
   return frame && typeof frame === "object" ? (frame as IQFrame) : null;
 };
 
-export const IQPlaneNode: React.FC<IQPlaneNodeProps> = ({ data }) => {
+export const IQPlaneNode: React.FC<IQPlaneNodeProps> = ({
+  id,
+  data,
+  frequencyRange,
+}) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const snapshotCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const theme = useTheme() as AppStyledTheme;
   const hasIqRef = useRef(false);
   const lastMetadataKeyRef = useRef("");
   const sampleCountRef = useRef<number | null>(null);
   const zoomRef = useRef(1);
+  const panRef = useRef({ x: 0, y: 0 });
+  const viewRevisionRef = useRef(0);
+  const panDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    panX: number;
+    panY: number;
+  } | null>(null);
+  const planePointersRef = useRef(new Map<number, { x: number; y: number }>());
+  const planePinchStartRef = useRef<{ distance: number; zoom: number } | null>(
+    null,
+  );
   const [hasIq, setHasIq] = useState(false);
   const [zoom, setZoom] = useState(1);
+  const [isPanning, setIsPanning] = useState(false);
   const [sampleCount, setSampleCount] = useState<number | null>(null);
   const [frameMetadata, setFrameMetadata] = useState<IqPlaneMetadata>({
     sampleRateHz: null,
     centerFrequencyHz: null,
   });
   const sourceMode = useAppSelector((state) => state.waterfall.sourceMode);
+  const selectedSource = useAppSelector(selectActiveSource);
   const sourceDerived = useAppSelector(selectActiveSourceDerivedState);
+  const activeSourceId = useAppSelector(
+    (state) => state.websocket.activeSourceId,
+  );
+  const sourceStatus = useAppSelector((state) =>
+    activeSourceId
+      ? (state.websocket.sourceStatuses[activeSourceId] ??
+        selectedSource?.status ??
+        null)
+      : null,
+  );
+  const isConnected = useAppSelector((state) => state.websocket.isConnected);
+  const connectionStatus = useAppSelector(
+    (state) => state.websocket.connectionStatus,
+  );
+  const hasConnectedOnce = useAppSelector(
+    (state) => state.websocket.hasConnectedOnce,
+  );
+  const reconnectAttempts = useAppSelector(
+    (state) => state.websocket.reconnectAttempts,
+  );
+  const maxReconnectAttempts = useAppSelector(
+    (state) => state.websocket.maxReconnectAttempts,
+  );
+  const backendRuntimePhase = useAppSelector(
+    (state) => state.websocket.backendRuntimePhase,
+  );
+  const backendRuntimeMessage = useAppSelector(
+    (state) => state.websocket.backendRuntimeMessage,
+  );
+  const allowNegativeFrequencies = useAppSelector(
+    (state) => state.settings.mirrorIqBasebandBelowZero,
+  );
+  const spectrumFrequencyRange = useAppSelector(
+    (state) => state.spectrum.frequencyRange,
+  );
   const activeLiveFrameRef = useActivePresentationFrameRef();
+  const { persistedNodeData, persistNodeDataDebounced } =
+    usePersistDemodNodeData(id, "iq-plane", {
+      vfoZoom: data?.vfoZoom,
+      vfoPanHz: data?.vfoPanHz,
+      vfoFrequencyHz: data?.vfoFrequencyHz,
+      vfoIsLocked: data?.vfoIsLocked,
+      fastSnapshotShowStats: data?.fastSnapshotShowStats,
+    });
   const deviceName = sourceDerived.deviceName || "I/Q source";
   const sourceMetadata = {
     sampleRateHz: sourceDerived.sampleRateHz,
     centerFrequencyHz: sourceDerived.sdrSettings?.center_frequency ?? null,
   };
   const displayedMetadata = {
-    sampleRateHz: frameMetadata.sampleRateHz ?? sourceMetadata.sampleRateHz,
+    sampleRateHz:
+      (sourceMode === "live"
+        ? sourceMetadata.sampleRateHz
+        : frameMetadata.sampleRateHz) ??
+      frameMetadata.sampleRateHz ??
+      sourceMetadata.sampleRateHz,
     centerFrequencyHz:
-      frameMetadata.centerFrequencyHz ?? sourceMetadata.centerFrequencyHz,
+      (sourceMode === "live"
+        ? sourceMetadata.centerFrequencyHz
+        : frameMetadata.centerFrequencyHz) ??
+      frameMetadata.centerFrequencyHz ??
+      sourceMetadata.centerFrequencyHz,
   };
-  const centerFrequencyLabel =
-    typeof displayedMetadata.centerFrequencyHz === "number" &&
-    Number.isFinite(displayedMetadata.centerFrequencyHz) &&
-    displayedMetadata.centerFrequencyHz > 0
-      ? formatFrequency(displayedMetadata.centerFrequencyHz, {
-          precisionMHz: 3,
-          precisionGHz: 4,
-          precisionKHz: 1,
-          trimTrailingZeros: true,
-        })
-      : "—";
   const sourceRef =
     sourceMode === "file" ? fileFrameRuntime.ref : activeLiveFrameRef;
+  const presentedFrame = latestFrame(sourceRef.current);
+  const presentedSourceId =
+    typeof presentedFrame?.source_id === "string"
+      ? presentedFrame.source_id
+      : null;
+  const hasCurrentSourceIq =
+    hasIq &&
+    (presentedSourceId === null || presentedSourceId === activeSourceId);
+  const liveLifecycle = useLiveSourceLifecycle({
+    isLive: sourceMode === "live",
+    isConnected,
+    connectionStatus,
+    hasConnectedOnce,
+    backendRuntimePhase,
+    backendRuntimeMessage,
+    reconnectAttempts,
+    maxReconnectAttempts,
+    isDevelopment: import.meta.env.DEV,
+    selectedSourceId: activeSourceId,
+    activeSourceId,
+    hasValidFrame: hasCurrentSourceIq,
+    hasRenderableCurrentFrame: hasCurrentSourceIq,
+    presentedSourceId,
+    deviceStatus: sourceStatus ?? sourceDerived.deviceState,
+    sourceLabel: deviceName,
+    loadingAttempt: selectedSource?.loading_attempt,
+    loadingAttemptMax: selectedSource?.loading_attempt_max,
+    handoffPlaceholder: {
+      kind: "loading",
+      paneLabel: "I/Q Plane",
+      sourceLabel: deviceName,
+      message: "Waiting for the first frame to arrive.",
+    },
+  });
+  const resolvedFrequencyRange = React.useMemo(() => {
+    const frameRange = getWaterfallSourceFrequencyRange({
+      sampleRateHz: displayedMetadata.sampleRateHz,
+      centerFrequencyHz: displayedMetadata.centerFrequencyHz,
+      fallbackRange: spectrumFrequencyRange,
+    });
+    const candidate = frameRange ?? frequencyRange;
+    if (
+      candidate &&
+      Number.isFinite(candidate.min) &&
+      Number.isFinite(candidate.max) &&
+      candidate.max > candidate.min
+    ) {
+      return { min: candidate.min, max: candidate.max };
+    }
+    return { min: 0, max: 1 };
+  }, [
+    displayedMetadata.centerFrequencyHz,
+    displayedMetadata.sampleRateHz,
+    frequencyRange,
+    spectrumFrequencyRange,
+  ]);
+  const handleVfoViewChange = React.useCallback(
+    (view: VfoTunerPersistedView) => {
+      persistNodeDataDebounced({
+        vfoZoom: view.zoom,
+        vfoPanHz: view.panHz,
+        vfoFrequencyHz: view.vfoFrequencyHz,
+        vfoIsLocked: view.isLocked,
+      });
+    },
+    [persistNodeDataDebounced],
+  );
+  const vfo = useVfoTuner({
+    frequencyRange: resolvedFrequencyRange,
+    allowNegativeFrequencies,
+    zoomPanEnabled: true,
+    retuneWhenUnzoomed: true,
+    sessionKey: `${sourceMode}:${activeSourceId ?? "none"}`,
+    viewSyncKey: `${sourceMode}:${activeSourceId ?? "none"}`,
+    vfoTestId: "iq-plane-vfo",
+    initialView: {
+      zoom: persistedNodeData.vfoZoom as number | undefined,
+      panHz: persistedNodeData.vfoPanHz as number | undefined,
+      vfoFrequencyHz: persistedNodeData.vfoFrequencyHz as number | undefined,
+      isLocked: persistedNodeData.vfoIsLocked as boolean | undefined,
+    },
+    onViewChange: handleVfoViewChange,
+  });
+  const getCaptureCanvas = () => {
+    const sourceCanvas = canvasRef.current;
+    if (!sourceCanvas) return null;
+    const snapshotCanvas = composeIqPlaneSnapshotCanvas({
+      sourceCanvas,
+      outputCanvas: snapshotCanvasRef.current,
+      frequencyRange: vfo.visibleRange,
+      centerFrequencyHz: vfo.displayCenterFrequencyHz,
+      devicePixelRatio: window.devicePixelRatio || 1,
+      theme: {
+        background: theme.colors.background,
+        surface: theme.colors.surface,
+        border: theme.colors.border,
+        primary: theme.colors.primary,
+        textPrimary: theme.colors.textPrimary,
+        textSecondary: theme.colors.textSecondary,
+      },
+    });
+    if (snapshotCanvas) snapshotCanvasRef.current = snapshotCanvas;
+    return snapshotCanvas;
+  };
+  const { snapshotControl } = useNodeFastSnapshot({
+    frequencyRange: vfo.visibleRange,
+    dbMin: 0,
+    dbMax: 0,
+    waterfallScaleUnit: "I/Q",
+    spectrogramType: "I/Q plane",
+    filenamePrefix: "iq-plane",
+    sourceName: deviceName,
+    fftSize: sampleCount ?? 0,
+    isDeviceConnected: sourceDerived.deviceState === "connected",
+    fastSnapshotShowStats: persistedNodeData.fastSnapshotShowStats as
+      | boolean
+      | undefined,
+    disabled: !hasCurrentSourceIq,
+    showStatsToggle: false,
+    captureCanvasRef: canvasRef,
+    getCaptureCanvas,
+    persistNodeData: persistNodeDataDebounced,
+  });
   const updateZoom = (action: IqPlaneZoomAction) => {
     const nextZoom = adjustIqPlaneZoom(zoomRef.current, action);
     zoomRef.current = nextZoom;
+    if (action === "reset") panRef.current = { x: 0, y: 0 };
+    viewRevisionRef.current += 1;
     setZoom(nextZoom);
+  };
+  const handleSliderZoomChange = (nextZoom: number) => {
+    const boundedZoom = Math.min(
+      MAX_IQ_PLANE_ZOOM,
+      Math.max(MIN_IQ_PLANE_ZOOM, nextZoom),
+    );
+    zoomRef.current = boundedZoom;
+    viewRevisionRef.current += 1;
+    setZoom(boundedZoom);
   };
   const handleWheel = (event: React.WheelEvent<HTMLDivElement>) => {
     event.preventDefault();
     event.stopPropagation();
     if (event.deltaY === 0) return;
     updateZoom(event.deltaY < 0 ? "in" : "out");
+  };
+  const handlePlanePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === "touch") {
+      planePointersRef.current.set(event.pointerId, {
+        x: event.clientX,
+        y: event.clientY,
+      });
+      event.currentTarget.setPointerCapture(event.pointerId);
+      if (planePointersRef.current.size === 2) {
+        const [first, second] = Array.from(planePointersRef.current.values());
+        planePinchStartRef.current = {
+          distance: Math.hypot(second.x - first.x, second.y - first.y),
+          zoom: zoomRef.current,
+        };
+        panDragRef.current = null;
+        setIsPanning(false);
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      if (zoomRef.current > 1) {
+        panDragRef.current = {
+          pointerId: event.pointerId,
+          startX: event.clientX,
+          startY: event.clientY,
+          panX: panRef.current.x,
+          panY: panRef.current.y,
+        };
+        setIsPanning(true);
+      }
+      return;
+    }
+    if (zoomRef.current <= 1 || event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    panDragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      panX: panRef.current.x,
+      panY: panRef.current.y,
+    };
+    setIsPanning(true);
+  };
+  const handlePlanePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (planePointersRef.current.has(event.pointerId)) {
+      planePointersRef.current.set(event.pointerId, {
+        x: event.clientX,
+        y: event.clientY,
+      });
+      const pinchStart = planePinchStartRef.current;
+      if (pinchStart && planePointersRef.current.size >= 2) {
+        const [first, second] = Array.from(planePointersRef.current.values());
+        const distance = Math.hypot(second.x - first.x, second.y - first.y);
+        const distanceRatio = distance / Math.max(1, pinchStart.distance);
+        const nextZoom = Math.min(
+          MAX_IQ_PLANE_ZOOM,
+          Math.max(
+            MIN_IQ_PLANE_ZOOM,
+            pinchStart.zoom * Math.pow(Math.max(0, distanceRatio), 0.1),
+          ),
+        );
+        zoomRef.current = nextZoom;
+        viewRevisionRef.current += 1;
+        setZoom(nextZoom);
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+    }
+    const drag = panDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    event.preventDefault();
+    event.stopPropagation();
+    panRef.current = {
+      x: drag.panX + event.clientX - drag.startX,
+      y: drag.panY + event.clientY - drag.startY,
+    };
+    viewRevisionRef.current += 1;
+  };
+  const finishPlanePointer = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (planePointersRef.current.has(event.pointerId)) {
+      planePointersRef.current.delete(event.pointerId);
+      if (planePointersRef.current.size < 2) planePinchStartRef.current = null;
+    }
+    if (panDragRef.current?.pointerId === event.pointerId) {
+      panDragRef.current = null;
+      setIsPanning(false);
+    }
   };
 
   useEffect(() => {
@@ -258,6 +701,7 @@ export const IQPlaneNode: React.FC<IQPlaneNodeProps> = ({ data }) => {
     let height = 0;
     let lastFrame: unknown = null;
     let lastIq: Uint8Array | null = null;
+    let lastViewRevision = -1;
     const resizeObserver = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
       if (!rect) return;
@@ -298,14 +742,16 @@ export const IQPlaneNode: React.FC<IQPlaneNodeProps> = ({ data }) => {
     function draw() {
       const frame = latestFrame(sourceRef.current);
       const iq = frame?.iq_data;
+      const viewRevision = viewRevisionRef.current;
       if (
         frame &&
         iq &&
         iq.length >= 4 &&
-        (frame !== lastFrame || iq !== lastIq)
+        (frame !== lastFrame || iq !== lastIq || viewRevision !== lastViewRevision)
       ) {
         lastFrame = frame;
         lastIq = iq;
+        lastViewRevision = viewRevision;
         const rawSampleCount = Math.floor(iq.length / 2);
         if (rawSampleCount !== sampleCountRef.current) {
           sampleCountRef.current = rawSampleCount;
@@ -324,9 +770,10 @@ export const IQPlaneNode: React.FC<IQPlaneNodeProps> = ({ data }) => {
           hasIqRef.current = true;
           setHasIq(true);
         }
-        const centerX = width / 2;
-        const centerY = height / 2;
-        const radius = Math.max(8, Math.min(width, height) * 0.35);
+        const centerX = width / 2 + panRef.current.x;
+        const centerY = height / 2 + panRef.current.y;
+        const radius =
+          Math.max(8, Math.min(width, height) * 0.35) * zoomRef.current;
         const points = projectIqSamples(iq, MAX_PLOTTED_SAMPLES);
 
         drawContext.clearRect(0, 0, width, height);
@@ -349,19 +796,22 @@ export const IQPlaneNode: React.FC<IQPlaneNodeProps> = ({ data }) => {
         drawContext.stroke();
 
         drawContext.fillStyle = "rgba(25, 130, 235, 0.58)";
-        const zoomedRadius = radius * zoomRef.current;
         for (const point of points) {
-          const x = centerX + point.i * zoomedRadius;
-          const y = centerY - point.q * zoomedRadius;
+          const x = centerX + point.i * radius;
+          const y = centerY - point.q * radius;
           drawContext.beginPath();
           drawContext.arc(x, y, 1.5, 0, Math.PI * 2);
           drawContext.fill();
         }
 
         drawContext.fillStyle = "#aab6c7";
-        drawContext.font = "600 11px sans-serif";
-        drawContext.fillText("I", centerX + radius + 6, centerY - 5);
-        drawContext.fillText("Q", centerX + 6, centerY - radius - 6);
+        drawContext.font = "700 32px sans-serif";
+        drawContext.textAlign = "left";
+        drawContext.textBaseline = "middle";
+        drawContext.fillText("I", centerX + radius + 10, centerY);
+        drawContext.textAlign = "center";
+        drawContext.textBaseline = "bottom";
+        drawContext.fillText("Q", centerX, centerY - radius - 8);
       }
       frameHandle = window.requestAnimationFrame(draw);
     }
@@ -378,71 +828,162 @@ export const IQPlaneNode: React.FC<IQPlaneNodeProps> = ({ data }) => {
     <OuterContainer data-testid="iq-plane-node">
       <Header>
         <HeaderTop>
-          <Title>{data?.label ?? "I/Q Plane"}</Title>
-          <SourceMetadata>
-            <SourceLabel>{deviceName}</SourceLabel>
-            <SourceLabel>
-              Sample rate {formatSampleRate(displayedMetadata.sampleRateHz)} ·{" "}
-              Center {centerFrequencyLabel} · Auto-scaled I/Q ·{" "}
-              {sampleCount?.toLocaleString("en-US") ?? "—"} samples
-            </SourceLabel>
-          </SourceMetadata>
+          <HeaderLeft>
+            <Title>{data?.label ?? "I/Q Plane"}</Title>
+            <DeviceTitle>{deviceName}</DeviceTitle>
+          </HeaderLeft>
+          <HeaderMeta>
+            <ZoomReadout data-testid="iq-plane-zoom-readout">
+              PLANE ZOOM {zoom.toFixed(1)}x
+            </ZoomReadout>
+            <ZoomReadout
+              data-testid="iq-plane-vfo-zoom-readout"
+              aria-label={`VFO zoom ${vfo.zoom.toFixed(1)} times`}
+            >
+              VFO ZOOM {vfo.zoom.toFixed(1)}x
+            </ZoomReadout>
+            <MetaText>
+              <MetaInfoLabel>SAMPLE RATE:</MetaInfoLabel>
+              {formatSampleRate(displayedMetadata.sampleRateHz)}
+            </MetaText>
+            <MetaText>
+              <MetaInfoLabel>SAMPLES:</MetaInfoLabel>
+              {sampleCount?.toLocaleString("en-US") ?? "—"}
+            </MetaText>
+            <RangeLegend aria-label="I/Q signed range from minus 128 to plus 127">
+              <span>I/Q</span>
+              <span>−128</span>
+              <RangeBar aria-hidden="true" />
+              <span>+127</span>
+            </RangeLegend>
+            <Badge>I/Q</Badge>
+            <HeaderIconButton
+              type="button"
+              aria-label={vfo.isLocked ? "Unlock VFO" : "Lock VFO"}
+              aria-pressed={vfo.isLocked}
+              $active={vfo.isLocked}
+              onClick={() => vfo.setIsLocked((locked) => !locked)}
+            >
+              {vfo.isLocked ? <Lock size={14} /> : <Unlock size={14} />}
+            </HeaderIconButton>
+          </HeaderMeta>
         </HeaderTop>
-        <HeaderBottom>
-          <RangeLegend aria-label="I/Q signed range from minus 128 to plus 127">
-            <span>I/Q signed range</span>
-            <span>−128</span>
-            <RangeLine aria-hidden="true" />
-            <span>0</span>
-            <RangeLine aria-hidden="true" />
-            <span>+127</span>
-          </RangeLegend>
-          <ZoomControls
+        <SnapshotActions
+          className="nodrag nopan"
+          onMouseDown={(event) => event.stopPropagation()}
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          {snapshotControl}
+        </SnapshotActions>
+      </Header>
+      <Viewport
+        ref={vfo.viewportRef}
+        className="nodrag nopan nowheel"
+        {...vfo.viewportHandlers}
+      >
+        <VfoRow>
+          <VfoPlot>
+            <Vfo
+              visualState="compact"
+              drawingType="dom"
+              orientation="top"
+              cursorMotion
+              cursorOffsetPx={vfo.cursorOffsetPx}
+              frequencyRange={vfo.visibleRange}
+              centerFrequencyHz={vfo.displayCenterFrequencyHz}
+              className="nodrag nopan"
+              data-testid="iq-plane-vfo"
+              {...vfo.vfoHandlers}
+            />
+          </VfoPlot>
+          <VfoControlSpacer aria-hidden="true" />
+        </VfoRow>
+        <CanvasRow>
+          <Plot
+            className="nodrag nopan nowheel"
+            onWheel={handleWheel}
+            onPointerDown={handlePlanePointerDown}
+            onPointerMove={handlePlanePointerMove}
+            onPointerUp={finishPlanePointer}
+            onPointerCancel={finishPlanePointer}
+            $zoomed={zoom > 1}
+            $panning={isPanning}
+            aria-label="I/Q plot. Use the mouse wheel or visualizer slider to zoom."
+          >
+            <PlaneCanvas
+              ref={canvasRef}
+              aria-label="Auto-scaled I/Q sample cloud on complex plane"
+            />
+            {liveLifecycle.placeholder ? (
+              <CanvasPlaceholder state={liveLifecycle.placeholder} />
+            ) : (
+              !hasIq && <EmptyState>Waiting for I/Q samples</EmptyState>
+            )}
+          </Plot>
+          <ControlRail
             className="nodrag nopan"
-            aria-label="I/Q plot zoom controls"
+            data-testid="iq-plane-controls"
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
           >
-            <ZoomButton
-              type="button"
-              aria-label="Zoom I/Q out"
-              disabled={zoom <= 0.5}
-              onClick={() => updateZoom("out")}
-            >
-              −
-            </ZoomButton>
-            <ZoomReadout data-testid="iq-plane-zoom-readout">
-              {zoom.toFixed(1)}×
-            </ZoomReadout>
-            <ZoomButton
-              type="button"
-              aria-label="Zoom I/Q in"
-              disabled={zoom >= 8}
-              onClick={() => updateZoom("in")}
-            >
-              +
-            </ZoomButton>
-            <ZoomResetButton
-              type="button"
-              aria-label="Reset I/Q zoom"
-              onClick={() => updateZoom("reset")}
-            >
-              Reset
-            </ZoomResetButton>
-          </ZoomControls>
-        </HeaderBottom>
-      </Header>
-      <Plot
-        className="nodrag nopan nowheel"
-        onWheel={handleWheel}
-        aria-label="I/Q plot. Use the mouse wheel or header controls to zoom."
-      >
-        <PlaneCanvas
-          ref={canvasRef}
-          aria-label="Auto-scaled I/Q sample cloud on complex plane"
+            <ZoomControlGroup>
+              <VisualizerSliders
+                compact
+                showDbSliders={false}
+                zoomLabel="Plane"
+                minZoom={MIN_IQ_PLANE_ZOOM}
+                maxZoom={MAX_IQ_PLANE_ZOOM}
+                zoom={zoom}
+                dbMin={0}
+                dbMax={0}
+                onZoomChange={handleSliderZoomChange}
+                onDbMinChange={NOOP}
+                onDbMaxChange={NOOP}
+              />
+              <ZoomResetButton
+                type="button"
+                aria-label="Reset I/Q plane zoom"
+                onClick={() => updateZoom("reset")}
+              >
+                Reset plane
+              </ZoomResetButton>
+            </ZoomControlGroup>
+            <ZoomControlGroup>
+              <VisualizerSliders
+                compact
+                showDbSliders={false}
+                zoomLabel="VFO"
+                minZoom={1}
+                zoom={vfo.zoom}
+                dbMin={0}
+                dbMax={0}
+                onZoomChange={vfo.setZoom}
+                onDbMinChange={NOOP}
+                onDbMaxChange={NOOP}
+              />
+              <ZoomResetButton
+                type="button"
+                aria-label="Reset VFO zoom"
+                onClick={() => {
+                  vfo.setZoom(1);
+                  vfo.setPanHz(0);
+                }}
+              >
+                Reset VFO
+              </ZoomResetButton>
+            </ZoomControlGroup>
+          </ControlRail>
+        </CanvasRow>
+      </Viewport>
+      {vfo.isEditorOpen && !vfo.isLocked && (
+        <EditableCenterFrequency
+          centerFrequencyHz={vfo.displayCenterFrequencyHz}
+          onCenterFrequencyChange={vfo.tuneCenterFrequency}
+          onClose={vfo.closeEditor}
+          placement="top"
+          allowNegativeFrequencies={allowNegativeFrequencies}
         />
-        {!hasIq && <EmptyState>Waiting for I/Q samples</EmptyState>}
-      </Plot>
+      )}
     </OuterContainer>
   );
 };

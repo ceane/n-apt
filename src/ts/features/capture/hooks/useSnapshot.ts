@@ -3402,7 +3402,7 @@ const downloadFastRecording = (
   URL.revokeObjectURL(url);
 };
 
-export type FastRecordingTarget = "spectrum" | "waterfall";
+export type FastRecordingTarget = "spectrum" | "waterfall" | "canvas";
 
 type FastRecordingOptions = {
   showStats?: boolean;
@@ -3471,6 +3471,7 @@ export type FastCanvases = {
   spectrumOverlay: HTMLCanvasElement | null;
   waterfallGpu: HTMLCanvasElement | null;
   waterfallOverlay: HTMLCanvasElement | null;
+  customCanvas?: HTMLCanvasElement | null;
 };
 
 function composeFastWaterfallWithDbAxis(
@@ -3665,6 +3666,10 @@ export function useSnapshot(
     ): HTMLCanvasElement | null => {
       if (!snapshotData) {
         return null;
+      }
+
+      if (target === "canvas") {
+        return canvases?.customCanvas ?? null;
       }
 
       if (target === "spectrum") {
@@ -5371,7 +5376,7 @@ export function useSnapshot(
 
   const takeFastSnapshot = useCallback(
     async (
-      target: "spectrum" | "waterfall",
+      target: FastRecordingTarget,
       getSnapshotData: (
         dataOptions?: SnapshotDataOptions,
       ) => SnapshotData | null,
@@ -5417,6 +5422,9 @@ export function useSnapshot(
 
       const getCanvas = () => {
         const canvases = getCanvases();
+        if (target === "canvas") {
+          return canvases?.customCanvas ?? null;
+        }
         if (target === "spectrum") {
           return buildFastSpectrumCanvas(
             snapshotData,
@@ -5460,7 +5468,9 @@ export function useSnapshot(
         options?.filenamePrefix ??
         (target === "spectrum"
           ? "fast-fft-snapshot"
-          : "fast-waterfall-snapshot");
+          : target === "canvas"
+            ? "fast-canvas-snapshot"
+            : "fast-waterfall-snapshot");
 
       await handleSnapshot({
         whole: false,

@@ -25,9 +25,13 @@ interface NodeFastSnapshotOptions {
   fftSize: number;
   isDeviceConnected: boolean;
   fastSnapshotShowStats?: boolean;
+  disabled?: boolean;
+  showStatsToggle?: boolean;
+  captureCanvasRef?: React.RefObject<HTMLCanvasElement | null>;
+  getCaptureCanvas?: () => HTMLCanvasElement | null;
   persistNodeData: (patch: DemodNodeDataPatch) => void;
-  waterfallCanvasRef: React.RefObject<HTMLCanvasElement | null>;
-  waterfallOverlayCanvasRef: React.RefObject<HTMLCanvasElement | null>;
+  waterfallCanvasRef?: React.RefObject<HTMLCanvasElement | null>;
+  waterfallOverlayCanvasRef?: React.RefObject<HTMLCanvasElement | null>;
 }
 
 const FAST_WATERFALL_FALLBACK_HEIGHT = 300;
@@ -76,17 +80,28 @@ export const useNodeFastSnapshot = (options: NodeFastSnapshotOptions) => {
   }, []);
 
   const getCanvases = useCallback(
-    (): FastCanvases => ({
-      spectrumGpu: null,
-      spectrumOverlay: null,
-      waterfallGpu: optionsRef.current.waterfallCanvasRef.current,
-      waterfallOverlay: optionsRef.current.waterfallOverlayCanvasRef.current,
-    }),
+    (): FastCanvases => {
+      const current = optionsRef.current;
+      return {
+        spectrumGpu: null,
+        spectrumOverlay: null,
+        waterfallGpu: current.waterfallCanvasRef?.current ?? null,
+        waterfallOverlay: current.waterfallOverlayCanvasRef?.current ?? null,
+        customCanvas:
+          current.getCaptureCanvas?.() ??
+          current.captureCanvasRef?.current ??
+          null,
+      };
+    },
     [],
   );
 
   const getCanvasDimensions = useCallback(() => {
-    const canvas = optionsRef.current.waterfallCanvasRef.current;
+    const current = optionsRef.current;
+    const canvas =
+      current.getCaptureCanvas?.() ??
+      current.captureCanvasRef?.current ??
+      current.waterfallCanvasRef?.current;
     return {
       width: Math.max(1, canvas?.width ?? 1),
       height: Math.max(1, canvas?.height ?? FAST_WATERFALL_FALLBACK_HEIGHT),
@@ -98,11 +113,19 @@ export const useNodeFastSnapshot = (options: NodeFastSnapshotOptions) => {
     optionsRef.current.persistNodeData({ fastSnapshotShowStats: show });
   }, []);
 
+  const isCanvasCapture = Boolean(
+    options.captureCanvasRef || options.getCaptureCanvas,
+  );
+
   const takeImage = useCallback(() => {
     const current = optionsRef.current;
     const { width, height } = getCanvasDimensions();
+    const target =
+      current.captureCanvasRef || current.getCaptureCanvas
+        ? "canvas"
+        : "waterfall";
     void takeFastSnapshot(
-      "waterfall",
+      target,
       getSnapshotData,
       width,
       height,
@@ -128,8 +151,12 @@ export const useNodeFastSnapshot = (options: NodeFastSnapshotOptions) => {
 
   const startVideo = useCallback(() => {
     const current = optionsRef.current;
+    const target =
+      current.captureCanvasRef || current.getCaptureCanvas
+        ? "canvas"
+        : "waterfall";
     startFastRecording(
-      "waterfall",
+      target,
       getSnapshotData,
       getCanvasDimensions,
       `fast-${current.filenamePrefix}-recording`,
@@ -156,10 +183,12 @@ export const useNodeFastSnapshot = (options: NodeFastSnapshotOptions) => {
 
   const snapshotControl = (
     <FastSnapshotControl
-      isRecording={isRecording === "waterfall"}
+      disabled={options.disabled}
+      isRecording={isRecording === (isCanvasCapture ? "canvas" : "waterfall")}
       recordingCountdown={recordingCountdown}
       videoFormat={supportedVideoFormat}
       showStats={showStats}
+      showStatsToggle={options.showStatsToggle}
       onShowStatsChange={handleShowStatsChange}
       onImage={takeImage}
       onVideo={startVideo}
@@ -167,5 +196,8 @@ export const useNodeFastSnapshot = (options: NodeFastSnapshotOptions) => {
     />
   );
 
-  return { snapshotControl, isRecording: isRecording === "waterfall" };
+  return {
+    snapshotControl,
+    isRecording: isRecording === (isCanvasCapture ? "canvas" : "waterfall"),
+  };
 };
