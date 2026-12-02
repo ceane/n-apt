@@ -206,6 +206,7 @@ pub enum StreamError {
   Arbitration(String),
   MissingStream,
   OptionsPending,
+  TxMonitorStopped,
 }
 
 impl StreamError {
@@ -216,6 +217,7 @@ impl StreamError {
       Self::Arbitration(_) => "arbitration",
       Self::MissingStream => "missing_stream",
       Self::OptionsPending => "options_pending",
+      Self::TxMonitorStopped => "tx_monitor_stopped",
     }
   }
 }
@@ -233,6 +235,7 @@ impl Display for StreamError {
       Self::OptionsPending => {
         formatter.write_str("stream options have not been applied")
       }
+      Self::TxMonitorStopped => formatter.write_str("TX monitor has stopped"),
     }
   }
 }
@@ -574,6 +577,7 @@ impl StreamingSourceModeManager {
       None,
       is_tx_preview,
       true,
+      None,
     )
   }
 
@@ -600,10 +604,12 @@ impl StreamingSourceModeManager {
       spectrum_ppm_correction,
       is_tx_preview,
       true,
+      None,
     )
   }
 
   /// Publish a display-only monitor frame to source subscribers.
+  /// Pass the transmit flag for a live frame or `None` for a standby preview.
   ///
   /// The TX monitor itself listens to `tx_frames` for upstream payloads from
   /// the transmitter. Its own generated display frames must not be emitted to
@@ -615,7 +621,7 @@ impl StreamingSourceModeManager {
     center_frequency_hz: Option<u64>,
     sample_rate_hz: u32,
     iq_data: Arc<Vec<u8>>,
-    is_tx_preview: bool,
+    live_tx_active: Option<&AtomicBool>,
   ) -> Result<StreamFrame, StreamError> {
     self.publish_iq_frame_with_metadata_inner(
       key,
@@ -625,8 +631,9 @@ impl StreamingSourceModeManager {
       iq_data,
       None,
       None,
-      is_tx_preview,
+      live_tx_active.is_none(),
       false,
+      live_tx_active,
     )
   }
 
@@ -663,11 +670,18 @@ impl StreamingSourceModeManager {
     >,
     is_tx_preview: bool,
     emit_to_tx_bus: bool,
+    live_tx_active: Option<&AtomicBool>,
   ) -> Result<StreamFrame, StreamError> {
     let mut streams = self.inner.streams.lock().unwrap();
     let entry = streams.get_mut(key).ok_or(StreamError::MissingStream)?;
     if entry.options_pending {
       return Err(StreamError::OptionsPending);
+    }
+    // Live synthesis can finish after Stop Tx and after the requested
+    // standby preview. Check under the same lock that orders both frames,
+    // before giving an in-flight live frame a newer stream sequence.
+    if live_tx_active.is_some_and(|active| !active.load(Ordering::Relaxed)) {
+      return Err(StreamError::TxMonitorStopped);
     }
     entry.sequence += 1;
     entry.accepted_frames += 1;
@@ -1386,6 +1400,7 @@ mod tests {
     );
     let key = StreamKey::new("mock-tx", StreamMode::Tx);
     let mut subscriber = manager.subscribe(key.clone(), tx_options()).unwrap();
+    let tx_active = AtomicBool::new(true);
     let mut monitor_bus = manager.subscribe_tx_frames();
 
     manager
@@ -1395,7 +1410,7 @@ mod tests {
         Some(100_000_000),
         2_400_000,
         Arc::new(vec![1, 2, 3]),
-        false,
+        Some(&tx_active),
       )
       .expect("monitor frame should be accepted by the active stream");
 
@@ -1406,6 +1421,32 @@ mod tests {
     assert!(matches!(
       subscriber.recv().await,
       Ok(StreamEvent::Frame(frame)) if frame.sequence == 1
+    ));
+
+    tx_active.store(false, Ordering::Relaxed);
+    let preview = manager
+      .publish_monitor_iq_frame_with_metadata(
+        &key,
+        124,
+        Some(13_453_022),
+        18_250_000,
+        Arc::new(vec![1, 2, 3, 4]),
+        None,
+      )
+      .unwrap();
+    assert!(preview.is_tx_preview);
+    let in_flight = manager.publish_monitor_iq_frame_with_metadata(
+      &key,
+      123,
+      Some(1_600_000),
+      18_250_000,
+      Arc::new(vec![1, 2, 3, 4]),
+      Some(&tx_active),
+    );
+    assert!(matches!(in_flight, Err(StreamError::TxMonitorStopped)));
+    assert!(matches!(
+      subscriber.recv().await,
+      Ok(StreamEvent::Frame(frame)) if frame.sequence == 2 && frame.is_tx_preview
     ));
 
     subscriber.unsubscribe();
