@@ -511,9 +511,12 @@ describe("live Redux/source-mode stream harness", () => {
       (value) =>
         value.txPresentation.sourceId === MOCK_TX_SOURCE_ID &&
         value.txPresentation.sequence !== null &&
-        (value.managed.tx.streamEpoch !== standby.managed.tx.streamEpoch ||
+        value.txPresentation.streamEpoch !== null &&
+        (value.txPresentation.streamEpoch !== standby.txPresentation.streamEpoch ||
           value.txPresentation.sequence > (standby.txPresentation.sequence ?? 0)) &&
-        value.txPresentation.frameStatus === "standby",
+        value.txPresentation.frameStatus === "standby" &&
+        value.txPresentation.isTxPreview &&
+        value.txPresentation.centerFrequencyHz === 141_100_000,
       20_000,
     );
 

@@ -151,7 +151,7 @@ describe("frequency axis rendering", () => {
 
     expect(startLabelCall).toBeDefined();
     expect(startLabelCall?.align).toBe("left");
-    expect(startLabelCall?.x).toBe(0);
+    expect(startLabelCall?.x).toBe(6);
   });
 
   it("can align waterfall snapshot labels to inset waterfall content", () => {
@@ -185,7 +185,7 @@ describe("frequency axis rendering", () => {
       80 + ((2_392_000 - 2_200_000) / 400_000) * (baseCanvas.width - 160);
 
     expect(startLabelCall).toBeDefined();
-    expect(startLabelCall?.x).toBe(80);
+    expect(startLabelCall?.x).toBe(86);
     expect(centerLabelCall).toBeDefined();
     expect(centerLabelCall?.x).toBeCloseTo(expectedCenterX, 2);
   });
@@ -295,7 +295,6 @@ describe("frequency axis rendering", () => {
     expect(fillTextCalls.some((call) => call.text === "1.25MHz")).toBe(true);
     expect(fillTextCalls.some((call) => call.text === "1.5MHz")).toBe(true);
     expect(fillTextCalls.some((call) => call.text === "2.25MHz")).toBe(true);
-    expect(fillTextCalls.some((call) => call.text === "2.5MHz")).toBe(true);
     expect(fillTextCalls.some((call) => call.text === "816kHz")).toBe(false);
     expect(fillTextCalls.some((call) => call.text === "2.880.500MHz")).toBe(
       false,

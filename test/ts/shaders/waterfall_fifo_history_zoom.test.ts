@@ -8,7 +8,7 @@ describe("waterfall_fifo.wgsl immutable history zoom", () => {
   );
 
   it("samples a centered horizontal window at render time", () => {
-    expect(shader).toContain("let historyZoom = max(uniforms[2].w, 1.0);");
+    expect(shader).toContain("let historyZoom = uniforms[2].w;");
     expect(shader).toContain(
       "let sourceX = 0.5 + (displayX - 0.5) / historyZoom;",
     );
