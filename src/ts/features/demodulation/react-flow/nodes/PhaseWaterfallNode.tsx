@@ -91,7 +91,7 @@ const OuterContainer = styled.div`
   min-height: ${NODE_HEIGHT}px;
   max-height: ${NODE_HEIGHT}px;
   background: ${({ theme }) => theme.colors.background};
-  border: 1px solid ${({ theme }) => theme.colors.border};
+  border: 0;
   border-radius: 8px;
   overflow: hidden;
   font-family: ${({ theme }) => theme.typography.mono};
@@ -124,10 +124,15 @@ const HeaderMeta = styled.div`
 `;
 
 const SnapshotActions = styled.div`
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 5px 0;
+
+  > * {
+    font-family: "JetBrains Mono", ${({ theme }) => theme.typography.mono};
+  }
 `;
 
 const HeaderLeft = styled.div`
@@ -280,7 +285,7 @@ const ControlRail = styled.aside`
   flex-direction: column;
   align-items: stretch;
   padding: 8px 4px;
-  border-left: 1px solid ${({ theme }) => theme.colors.border};
+  border-left: 0;
   background: ${({ theme }) => theme.colors.surface};
 `;
 
@@ -355,10 +360,19 @@ export const PhaseWaterfallNode: React.FC<PhaseWaterfallNodeProps> = ({
       : MAX_PHASE_DEG,
   );
   const waterfallCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const waterfallCaptureCanvasGetterRef = useRef<
+    (() => HTMLCanvasElement | null) | null
+  >(null);
   const waterfallOverlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const setWaterfallCanvas = useCallback((canvas: HTMLCanvasElement | null) => {
     waterfallCanvasRef.current = canvas;
   }, []);
+  const setWaterfallCaptureCanvasGetter = useCallback(
+    (getCanvas: (() => HTMLCanvasElement | null) | null) => {
+      waterfallCaptureCanvasGetterRef.current = getCanvas;
+    },
+    [],
+  );
   const setWaterfallOverlayCanvas = useCallback(
     (canvas: HTMLCanvasElement | null) => {
       waterfallOverlayCanvasRef.current = canvas;
@@ -458,6 +472,8 @@ export const PhaseWaterfallNode: React.FC<PhaseWaterfallNodeProps> = ({
       | undefined,
     persistNodeData,
     waterfallCanvasRef,
+    getWaterfallCaptureCanvas: () =>
+      waterfallCaptureCanvasGetterRef.current?.() ?? null,
     waterfallOverlayCanvasRef,
   });
   const stopNodeDrag = useCallback((event: React.SyntheticEvent) => {
@@ -570,6 +586,7 @@ export const PhaseWaterfallNode: React.FC<PhaseWaterfallNodeProps> = ({
               waveform={phaseFeed.getCurrent()}
               waveformFeed={phaseFeed}
               onWaterfallCanvasReady={setWaterfallCanvas}
+              onWaterfallCaptureCanvasReady={setWaterfallCaptureCanvasGetter}
               onPatternOverlayCanvasReady={setWaterfallOverlayCanvas}
               frequencyRange={vfo.visibleRange}
               fftMin={phaseDbMin}

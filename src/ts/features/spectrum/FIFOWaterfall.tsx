@@ -40,6 +40,9 @@ interface FIFOWaterfallProps {
   onWaterfallBufferChange?: (buffer: Uint8ClampedArray) => void;
   /** Optional access to the rendered canvases for node-level snapshots. */
   onWaterfallCanvasReady?: (canvas: HTMLCanvasElement | null) => void;
+  onWaterfallCaptureCanvasReady?: (
+    getCanvas: (() => HTMLCanvasElement | null) | null,
+  ) => void;
   onPatternOverlayCanvasReady?: (canvas: HTMLCanvasElement | null) => void;
   retuneSmear: number;
   isPaused: boolean;
@@ -225,6 +228,7 @@ export const FIFOWaterfall = memo<FIFOWaterfallProps>(
     waveform,
     waveformFeed,
     onWaterfallCanvasReady,
+    onWaterfallCaptureCanvasReady,
     onPatternOverlayCanvasReady,
     onWaterfallBufferChange,
     retuneSmear,
@@ -346,6 +350,88 @@ export const FIFOWaterfall = memo<FIFOWaterfallProps>(
       }
       return lut;
     }, [colormap]);
+
+    const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
+    const captureBufferRef = useRef<Uint8ClampedArray | null>(null);
+    const captureResampledRef = useRef<Float32Array | null>(null);
+    const captureCanvasRendererRef = useRef<FifoWaterfall2DRenderer | null>(
+      null,
+    );
+    if (captureCanvasRendererRef.current === null) {
+      captureCanvasRendererRef.current = createFifoWaterfall2DRenderer();
+    }
+    const getWaterfallCaptureCanvas = useCallback(() => {
+      if (!waveformFeed?.replayHistory) return null;
+      const dimensions = bufferDimsRef.current;
+      if (!dimensions) return null;
+      const { width: renderWidth, height: renderHeight } = dimensions;
+      const bufferLength = renderWidth * renderHeight * 4;
+      if (captureBufferRef.current?.length !== bufferLength) {
+        captureBufferRef.current = new Uint8ClampedArray(bufferLength);
+      }
+      if (captureResampledRef.current?.length !== renderWidth) {
+        captureResampledRef.current = new Float32Array(renderWidth);
+      }
+      const buffer = captureBufferRef.current;
+      fillWaterfallBuffer(buffer, renderWidth, renderHeight);
+      const resampled = captureResampledRef.current;
+      waveformFeed.subscribe((row) => {
+        const selected = selectWaterfallBinSubset(
+          row,
+          binSubset ?? DEFAULT_WATERFALL_BIN_SUBSET,
+        );
+        const renderedRow = performScalarResampling(
+          selected,
+          renderWidth,
+          resampled,
+        );
+        if (renderedRow !== resampled) resampled.set(renderedRow);
+        addWaterfallFrame(
+          buffer,
+          resampled,
+          renderWidth,
+          renderHeight,
+          retuneSmear * (window.devicePixelRatio || 1),
+          1,
+          fftMin,
+          fftMax,
+          colormapLut,
+        );
+      })();
+      const canvas =
+        captureCanvasRef.current ?? document.createElement("canvas");
+      captureCanvasRef.current = canvas;
+      if (canvas.width !== renderWidth) canvas.width = renderWidth;
+      if (canvas.height !== renderHeight) canvas.height = renderHeight;
+      const context = canvas.getContext("2d");
+      if (!context) return null;
+      captureCanvasRendererRef.current!.draw(
+        context,
+        renderWidth,
+        renderHeight,
+        buffer,
+        0,
+        0,
+        effectiveHistoryFill === "immutable" ? historyZoom : 1,
+        effectiveHistoryFill === "immutable" ? historyPan : 0,
+      );
+      return canvas;
+    }, [
+      waveformFeed,
+      binSubset,
+      performScalarResampling,
+      retuneSmear,
+      fftMin,
+      fftMax,
+      colormapLut,
+      effectiveHistoryFill,
+      historyZoom,
+      historyPan,
+    ]);
+    useEffect(() => {
+      onWaterfallCaptureCanvasReady?.(getWaterfallCaptureCanvas);
+      return () => onWaterfallCaptureCanvasReady?.(null);
+    }, [getWaterfallCaptureCanvas, onWaterfallCaptureCanvasReady]);
 
     useEffect(() => {
       let cancelled = false;
@@ -752,7 +838,7 @@ export const FIFOWaterfall = memo<FIFOWaterfallProps>(
         previousPaletteReplayKey !== null &&
         paletteReplayKey !== null &&
         paletteChanged &&
-        waveformFeed.replayHistory;
+        waveformFeed.replayHistory === true;
       if (shouldReplayPaletteHistory) {
         const buffer = localBufferRef.current;
         const dimensions = bufferDimsRef.current;

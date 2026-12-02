@@ -126,6 +126,7 @@ const SnapshotActions = styled.div`
   align-items: center;
   justify-content: center;
   padding: 5px 0;
+  margin-bottom: 16px;
 `;
 
 const DeviceTitle = styled.div`

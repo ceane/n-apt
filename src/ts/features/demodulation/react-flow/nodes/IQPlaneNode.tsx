@@ -71,7 +71,7 @@ const OuterContainer = styled.div`
   height: ${NODE_HEIGHT}px;
   min-height: ${NODE_HEIGHT}px;
   background: ${({ theme }) => theme.colors.background};
-  border: 1px solid ${({ theme }) => theme.colors.border};
+  border: 0;
   border-radius: 8px;
   overflow: hidden;
   font-family: ${({ theme }) => theme.typography.mono};
@@ -106,6 +106,7 @@ const SnapshotActions = styled.div`
   justify-content: center;
   min-height: 22px;
   padding: 0 2px;
+  margin-bottom: 16px;
 `;
 
 const Title = styled.div`
@@ -294,7 +295,7 @@ const ControlRail = styled.aside`
   flex-direction: column;
   gap: 18px;
   padding: 12px 8px;
-  border-left: 1px solid ${({ theme }) => theme.colors.border};
+  border-left: 0;
   background: ${({ theme }) => theme.colors.surface};
 `;
 
@@ -540,9 +541,6 @@ export const IQPlaneNode: React.FC<IQPlaneNodeProps> = ({
     const snapshotCanvas = composeIqPlaneSnapshotCanvas({
       sourceCanvas,
       outputCanvas: snapshotCanvasRef.current,
-      frequencyRange: vfo.visibleRange,
-      centerFrequencyHz: vfo.displayCenterFrequencyHz,
-      devicePixelRatio: window.devicePixelRatio || 1,
       theme: {
         background: theme.colors.background,
         surface: theme.colors.surface,

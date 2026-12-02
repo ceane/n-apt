@@ -308,7 +308,7 @@ const AnalysisTools = styled.aside<{ $analysis?: boolean }>`
     $analysis ? "minmax(0, 1fr) auto auto" : "minmax(0, 1fr) auto"};
   align-items: center;
   gap: 0;
-  padding: 0;
+  padding: 0 4px 8px;
   height: 100%;
   align-self: stretch;
   min-height: 0;
@@ -428,6 +428,11 @@ const WaterfallHudSnapshot = styled.div`
   justify-content: center;
   min-height: 32px;
   padding: 3px 8px;
+  margin-bottom: 16px;
+
+  > * {
+    font-family: "JetBrains Mono", ${({ theme }) => theme.typography?.mono || "monospace"};
+  }
 `;
 
 const WaterfallThemeLabel = styled.span`
@@ -640,10 +645,19 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
     { fastSnapshotShowStats: data.fastSnapshotShowStats },
   );
   const waterfallCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const waterfallCaptureCanvasGetterRef = useRef<
+    (() => HTMLCanvasElement | null) | null
+  >(null);
   const waterfallOverlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const setWaterfallCanvas = useCallback((canvas: HTMLCanvasElement | null) => {
     waterfallCanvasRef.current = canvas;
   }, []);
+  const setWaterfallCaptureCanvasGetter = useCallback(
+    (getCanvas: (() => HTMLCanvasElement | null) | null) => {
+      waterfallCaptureCanvasGetterRef.current = getCanvas;
+    },
+    [],
+  );
   const setWaterfallOverlayCanvas = useCallback(
     (canvas: HTMLCanvasElement | null) => {
       waterfallOverlayCanvasRef.current = canvas;
@@ -1149,6 +1163,8 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
       | undefined,
     persistNodeData,
     waterfallCanvasRef,
+    getWaterfallCaptureCanvas: () =>
+      waterfallCaptureCanvasGetterRef.current?.() ?? null,
     waterfallOverlayCanvasRef,
   });
   const stopNodeDrag = useCallback((event: React.SyntheticEvent) => {
@@ -1495,6 +1511,7 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
               }
               waveformFeed={transformedWaveformFeed}
               onWaterfallCanvasReady={setWaterfallCanvas}
+              onWaterfallCaptureCanvasReady={setWaterfallCaptureCanvasGetter}
               onPatternOverlayCanvasReady={setWaterfallOverlayCanvas}
               frequencyRange={displayZoomedFrequencyRange}
               fftMin={waterfallDbMin}

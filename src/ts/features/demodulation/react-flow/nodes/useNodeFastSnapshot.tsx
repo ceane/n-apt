@@ -31,6 +31,7 @@ interface NodeFastSnapshotOptions {
   getCaptureCanvas?: () => HTMLCanvasElement | null;
   persistNodeData: (patch: DemodNodeDataPatch) => void;
   waterfallCanvasRef?: React.RefObject<HTMLCanvasElement | null>;
+  getWaterfallCaptureCanvas?: () => HTMLCanvasElement | null;
   waterfallOverlayCanvasRef?: React.RefObject<HTMLCanvasElement | null>;
 }
 
@@ -85,7 +86,10 @@ export const useNodeFastSnapshot = (options: NodeFastSnapshotOptions) => {
       return {
         spectrumGpu: null,
         spectrumOverlay: null,
-        waterfallGpu: current.waterfallCanvasRef?.current ?? null,
+        waterfallGpu:
+          current.getWaterfallCaptureCanvas?.() ??
+          current.waterfallCanvasRef?.current ??
+          null,
         waterfallOverlay: current.waterfallOverlayCanvasRef?.current ?? null,
         customCanvas:
           current.getCaptureCanvas?.() ??
@@ -101,7 +105,8 @@ export const useNodeFastSnapshot = (options: NodeFastSnapshotOptions) => {
     const canvas =
       current.getCaptureCanvas?.() ??
       current.captureCanvasRef?.current ??
-      current.waterfallCanvasRef?.current;
+      current.waterfallCanvasRef?.current ??
+      current.getWaterfallCaptureCanvas?.();
     return {
       width: Math.max(1, canvas?.width ?? 1),
       height: Math.max(1, canvas?.height ?? FAST_WATERFALL_FALLBACK_HEIGHT),

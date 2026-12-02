@@ -54,7 +54,7 @@ describe("I/Q plane plotting", () => {
     expect(formatSampleRate(null)).toBe("—");
   });
 
-  it("composes an opaque snapshot with the current VFO above the I/Q plot", () => {
+  it("composes an opaque snapshot containing only the I/Q plot", () => {
     const context = {
       setTransform: jest.fn(),
       fillRect: jest.fn(),
@@ -95,11 +95,9 @@ describe("I/Q plane plotting", () => {
 
     expect(snapshot).not.toBeNull();
     expect(snapshot?.width).toBe(800);
-    expect(snapshot?.height).toBe(712);
-    expect(context.fillRect).toHaveBeenCalledWith(0, 0, 800, 712);
-    expect(context.drawImage).toHaveBeenCalledWith(sourceCanvas, 0, 112);
-    expect(drawVfoAxis).toHaveBeenCalledWith(
-      expect.objectContaining({ frequencyRange, centerFrequencyHz: 1_600_000 }),
-    );
+    expect(snapshot?.height).toBe(600);
+    expect(context.fillRect).toHaveBeenCalledWith(0, 0, 800, 600);
+    expect(context.drawImage).toHaveBeenCalledWith(sourceCanvas, 0, 0);
+    expect(drawVfoAxis).not.toHaveBeenCalled();
   });
 });
