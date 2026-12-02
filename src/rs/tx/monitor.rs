@@ -360,7 +360,7 @@ pub(crate) fn spawn_monitor_stream(
         frame.center_frequency_hz.map(|frequency| frequency as u64),
         frame.sample_rate.unwrap_or(1),
         Arc::new(frame.iq_data),
-        Some(&crate::safety::TX_TRANSMITTING),
+        false,
       );
       }
     }
@@ -473,7 +473,7 @@ impl TxWorker {
         frame.center_frequency_hz.map(|frequency| frequency as u64),
         frame.sample_rate.unwrap_or(1),
         Arc::new(frame.iq_data),
-        None,
+        true,
       );
       return match publish_result {
         Ok(_) => {
@@ -523,7 +523,7 @@ impl TxWorker {
       frame.center_frequency_hz.map(|frequency| frequency as u64),
       frame.sample_rate.unwrap_or(1),
       Arc::new(frame.iq_data),
-      None,
+      true,
     );
     match publish_result {
       Ok(_) => {

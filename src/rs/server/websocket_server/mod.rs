@@ -1784,26 +1784,24 @@ impl WebSocketServer {
             is_tx_preview: is_mock_tx_standby_preview.then_some(true),
           };
 
-          let publish_key = StreamKey::new(
-            frame_source_id.clone(),
-            if is_mock_tx_standby_preview {
-              StreamMode::Tx
-            } else {
-              StreamMode::Rx
-            },
-          );
-          let stream_published = stream_manager
-            .publish_iq_frame_with_spectrum_correction(
-              &publish_key,
-              timestamp,
-              Some(center_frequency as u64),
-              sample_rate,
-              Arc::new(spectrum_message.iq_data.clone()),
-              spectrum_iq_data.map(Arc::new),
-              spectrum_ppm_correction,
-              false,
-            )
-            .is_ok();
+          // TxWorker owns managed Mock Tx standby previews. A legacy wake
+          // can still reach this loop after the managed request is fulfilled.
+          // Broadcasting that sample here is valid for legacy clients, but
+          // putting it on the managed Tx stream would replace the requested
+          // preview with a different window.
+          let stream_published = !is_mock_tx_standby_preview
+            && stream_manager
+              .publish_iq_frame_with_spectrum_correction(
+                &StreamKey::new(frame_source_id.clone(), StreamMode::Rx),
+                timestamp,
+                Some(center_frequency as u64),
+                sample_rate,
+                Arc::new(spectrum_message.iq_data.clone()),
+                spectrum_iq_data.map(Arc::new),
+                spectrum_ppm_correction,
+                false,
+              )
+              .is_ok();
 
           // Broadcast to all connected WebSocket clients
           if let Err(_e) = spectrum_tx.send(Arc::new(spectrum_message)) {
