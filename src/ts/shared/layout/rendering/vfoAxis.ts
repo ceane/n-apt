@@ -15,6 +15,7 @@ import {
 export type VfoAxisOrientation = "top" | "bottom";
 export type VfoAxisTickDirection = "up" | "down";
 export type VfoAxisIcon = "hand" | "circle" | "wave" | string;
+export const VFO_EDGE_LABEL_INSET_PX = 14;
 
 export type VfoAxisRange = { min: number; max: number };
 export type VfoAxisContentBounds = {
@@ -214,7 +215,7 @@ export function drawVfoAxis({
   minorTickLength = 4,
   precision,
   useHighResLabels,
-  edgeReservePx = 14,
+  edgeReservePx = VFO_EDGE_LABEL_INSET_PX,
   centerReservePx = 10,
   lineWidth = 1,
   vfoOptions,
@@ -309,11 +310,11 @@ export function drawVfoAxis({
   if (showEdgeLabels) {
     ctx.setFill(edgeLabelColor);
     ctx.setTextAlign("left");
-    ctx.fillText(startLabel, bounds.left, labelY);
-    occupy(bounds.left, startLabel, "left", edgeReservePx);
+    ctx.fillText(startLabel, bounds.left + edgeReservePx, labelY);
+    occupy(bounds.left + edgeReservePx, startLabel, "left", edgeReservePx);
     ctx.setTextAlign("right");
-    ctx.fillText(endLabel, bounds.right, labelY);
-    occupy(bounds.right, endLabel, "right", edgeReservePx);
+    ctx.fillText(endLabel, bounds.right - edgeReservePx, labelY);
+    occupy(bounds.right - edgeReservePx, endLabel, "right", edgeReservePx);
   }
 
   if (centerLabel && showCenterLabel) {

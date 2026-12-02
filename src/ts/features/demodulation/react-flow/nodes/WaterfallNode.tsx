@@ -58,6 +58,7 @@ import {
   getVisualizerDefaultDbLimits,
   VISUALIZER_DEFAULT_ZOOM,
 } from "@n-apt/consts/visualizerControls";
+import { formatSampleRate } from "@n-apt/demodulation/react-flow/nodes/iqPlanePlot";
 import {
   formatMiniVfoFrequency,
   getWaterfallVfoDisplayFrequency,
@@ -72,7 +73,6 @@ import {
   type WaterfallSourceFrame,
 } from "@n-apt/demodulation/react-flow/nodes/waterfallSourceBuffer";
 import {
-  formatWaterfallSpan,
   WATERFALL_ANALYSIS_COLUMN_GAP,
   WATERFALL_ANALYSIS_CONTROL_RAIL_WIDTH,
   WATERFALL_ANALYSIS_NODE_WIDTH,
@@ -391,8 +391,9 @@ const WaterfallHudMeta = styled.div`
   text-transform: uppercase;
 `;
 
-const WaterfallHudType = styled.span`
-  color: ${({ theme }) => theme.colors?.textPrimary || "#e2e8f0"};
+const WaterfallHudLabel = styled.span`
+  color: ${({ theme }) => theme.colors?.primary || "#3b82f6"};
+  margin-right: 5px;
   white-space: nowrap;
 `;
 
@@ -1325,21 +1326,23 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
               {data.label}
             </NodeTitle>
             <WaterfallHudMeta>
-              <WaterfallHudType>
-                Spectrogram Type: Power / {powerScale}
-              </WaterfallHudType>
-              <WaterfallHudFft>FFT SIZE: {waterfallFftSize}</WaterfallHudFft>
-              {!data.analysisOptions && (
-                <WaterfallHudFft>
-                  ZOOM: {waterfallZoom.toFixed(1)}x
-                </WaterfallHudFft>
-              )}
               <WaterfallHudFft>
-                SPAN:{" "}
-                {formatWaterfallSpan(
-                  zoomedFrequencyRange.max - zoomedFrequencyRange.min,
+                <WaterfallHudLabel>SAMPLE RATE:</WaterfallHudLabel>
+                {formatSampleRate(
+                  liveFrame?.sample_rate ??
+                    sourceFrequencyRange.max - sourceFrequencyRange.min,
                 )}
               </WaterfallHudFft>
+              <WaterfallHudFft>
+                <WaterfallHudLabel>FFT SIZE:</WaterfallHudLabel>
+                {waterfallFftSize}
+              </WaterfallHudFft>
+              {!data.analysisOptions && (
+                <WaterfallHudFft>
+                  <WaterfallHudLabel>ZOOM:</WaterfallHudLabel>
+                  {waterfallZoom.toFixed(1)}x
+                </WaterfallHudFft>
+              )}
             </WaterfallHudMeta>
             {data.analysisOptions && (
               <AnalysisThemeRow

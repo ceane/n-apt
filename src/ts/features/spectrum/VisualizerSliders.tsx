@@ -33,12 +33,12 @@ const SlidersGrid = styled.div`
 
 const CompactSlidersGrid = styled(SlidersGrid)<{
   $compact?: boolean;
-  $showZoom?: boolean;
+  $sliderCount?: number;
 }>`
-  ${({ $compact, $showZoom }) =>
+  ${({ $compact, $sliderCount }) =>
     $compact
       ? `
-    grid-template-rows: repeat(${$showZoom === false ? 2 : 3}, minmax(0, 1fr));
+    grid-template-rows: repeat(${Math.max(1, $sliderCount ?? 3)}, minmax(0, 1fr));
     row-gap: 22px;
     column-gap: 4px;
     height: 100%;
@@ -205,8 +205,12 @@ const ResetBadge = styled.span`
 export interface VisualizerSlidersProps {
   /** Frequency zoom level: 1 = no zoom, higher = more zoomed in */
   zoom: number;
+  /** Label for the zoom slider when a view has multiple independent zooms. */
+  zoomLabel?: string;
   /** User-configurable upper bound for frequency zoom. */
   maxZoom?: number;
+  /** User-configurable lower bound for frequency zoom. */
+  minZoom?: number;
   /** Max dB ceiling (top of Y axis), range: FFT_MAX_DB down to some minimum */
   dbMax: number;
   /** Min dB floor (bottom of Y axis), range: FFT_MIN_DB up to some maximum */
@@ -242,6 +246,8 @@ export interface VisualizerSlidersProps {
   compact?: boolean;
   /** Hide the zoom slider when the host already provides a zoom gesture. */
   showZoom?: boolean;
+  /** Hide dB sliders for visualizers without an amplitude scale. */
+  showDbSliders?: boolean;
   /** Toggle visibility of the TX slider overlay */
   showTxSlider?: boolean;
   /** Whether the active source can expose TX controls */
@@ -257,6 +263,8 @@ const formatDbValue = (dbUnit: string) => (v: number) =>
 export const VisualizerSliders: React.FC<VisualizerSlidersProps> = React.memo(
   ({
     zoom,
+    zoomLabel = "Zoom",
+    minZoom = 1,
     maxZoom = VISUALIZER_MAX_ZOOM,
     dbMax,
     dbMin,
@@ -282,6 +290,7 @@ export const VisualizerSliders: React.FC<VisualizerSlidersProps> = React.memo(
     disabled = false,
     compact = false,
     showZoom = true,
+    showDbSliders = true,
     showTxSlider = true,
     canShowTxSlider = true,
     onShowTxSliderChange,
@@ -323,7 +332,10 @@ export const VisualizerSliders: React.FC<VisualizerSlidersProps> = React.memo(
     );
 
     return (
-      <CompactSlidersGrid $compact={compact} $showZoom={showZoom}>
+      <CompactSlidersGrid
+        $compact={compact}
+        $sliderCount={(showZoom ? 1 : 0) + (showDbSliders ? 2 : 0)}
+      >
         {!compact && <ActionButtonsContainer>
           <ResetButton
             $outlined={hasZoomFloor}
@@ -415,9 +427,9 @@ export const VisualizerSliders: React.FC<VisualizerSlidersProps> = React.memo(
 
         {showZoom && (
           <Slider
-            label="Zoom"
+            label={zoomLabel}
             value={zoom}
-            min={1}
+            min={minZoom}
             max={maxZoom}
             step={0.1}
             disabled={disabled}
@@ -428,35 +440,39 @@ export const VisualizerSliders: React.FC<VisualizerSlidersProps> = React.memo(
             className="compact-visualizer-slider"
           />
         )}
-        <Slider
-          label="Max"
-          value={dbMax}
-          min={maxDbRange.min}
-          max={maxDbRange.max}
-          step={1}
-          editable
-          disabled={disabled}
-          onChange={onDbMaxChange}
-          formatValue={formatDb}
-          invertFill
-          orientation="vertical"
-          labelPlacement={compact ? "top" : "bottom"}
-          className="compact-visualizer-slider"
-        />
-        <Slider
-          label="Min"
-          value={dbMin}
-          min={minDbRange.min}
-          max={minDbRange.max}
-          step={1}
-          editable
-          disabled={disabled}
-          onChange={onDbMinChange}
-          formatValue={formatDb}
-          orientation="vertical"
-          labelPlacement={compact ? "top" : "bottom"}
-          className="compact-visualizer-slider"
-        />
+        {showDbSliders && (
+          <>
+            <Slider
+              label="Max"
+              value={dbMax}
+              min={maxDbRange.min}
+              max={maxDbRange.max}
+              step={1}
+              editable
+              disabled={disabled}
+              onChange={onDbMaxChange}
+              formatValue={formatDb}
+              invertFill
+              orientation="vertical"
+              labelPlacement={compact ? "top" : "bottom"}
+              className="compact-visualizer-slider"
+            />
+            <Slider
+              label="Min"
+              value={dbMin}
+              min={minDbRange.min}
+              max={minDbRange.max}
+              step={1}
+              editable
+              disabled={disabled}
+              onChange={onDbMinChange}
+              formatValue={formatDb}
+              orientation="vertical"
+              labelPlacement={compact ? "top" : "bottom"}
+              className="compact-visualizer-slider"
+            />
+          </>
+        )}
       </CompactSlidersGrid>
     );
   },

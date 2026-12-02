@@ -1,4 +1,7 @@
 import { VISUALIZER_MAX_ZOOM } from "@n-apt/consts/visualizerControls";
+import type { FrequencyRange } from "@n-apt/consts/types";
+import { buildCenteredFrequencyRange } from "@n-apt/math/frequency";
+import { mapDisplayFrequencyToSource } from "@n-apt/math/basebandMirror";
 
 const clamp = (value: number, min: number, max: number) =>
   Math.min(Math.max(value, min), max);
@@ -63,6 +66,48 @@ export const getZoomedViewForCenterFrequency = ({
   return {
     zoom,
     pan: clamp(targetCenter - hardwareCenter, -maxPan, maxPan),
+  };
+};
+
+/** Keep typed tuning in the current acquisition whenever it covers the center. */
+export const resolveTypedCenterFrequencyView = ({
+  sourceRange,
+  requestedCenterHz,
+  currentZoom,
+  allowNegativeFrequencies,
+}: {
+  sourceRange: FrequencyRange;
+  requestedCenterHz: number;
+  currentZoom: number;
+  allowNegativeFrequencies: boolean;
+}) => {
+  const span = sourceRange.max - sourceRange.min;
+  if (!Number.isFinite(span) || span <= 0 || !Number.isFinite(requestedCenterHz)) {
+    return null;
+  }
+  const sourceCenterHz = mapDisplayFrequencyToSource(requestedCenterHz);
+  const retuned =
+    sourceCenterHz < sourceRange.min || sourceCenterHz > sourceRange.max;
+  const frequencyRange = retuned
+    ? buildCenteredFrequencyRange(sourceCenterHz, span)
+    : sourceRange;
+  if (allowNegativeFrequencies && requestedCenterHz < 0) {
+    return {
+      frequencyRange,
+      retuned,
+      zoom: currentZoom,
+      pan: requestedCenterHz - (frequencyRange.min + frequencyRange.max) / 2,
+    };
+  }
+  return {
+    frequencyRange,
+    retuned,
+    ...getZoomedViewForCenterFrequency({
+      hardwareRange: frequencyRange,
+      currentZoom,
+      currentPan: 0,
+      requestedCenterHz: sourceCenterHz,
+    }),
   };
 };
 

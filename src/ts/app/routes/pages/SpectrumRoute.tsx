@@ -84,11 +84,9 @@ import {
   resolveCenteredFrequencyHz,
 } from "@n-apt/math/frequency";
 import {
-  mapDisplayFrequencyToSource,
-  resolveMirroredDisplayCenter,
   resolveMirroredTuning,
 } from "@n-apt/math/basebandMirror";
-import { getZoomedViewForCenterFrequency } from "@n-apt/spectrum/public/visualizationZoom";
+import { resolveTypedCenterFrequencyView } from "@n-apt/spectrum/public/visualizationZoom";
 
 const NOTES_UI_ENABLED = false;
 
@@ -1633,73 +1631,16 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
 
       if (!state.frequencyRange) return;
 
-      if (allowNegativeFrequencies && Number.isFinite(nextCenterFrequencyHz)) {
-        const sourceSpan = state.frequencyRange.max - state.frequencyRange.min;
-        const visualSpan = sourceSpan / Math.max(1, state.vizZoom);
-        const mirrored = resolveMirroredDisplayCenter({
-          displayCenterHz: nextCenterFrequencyHz,
-          displaySpanHz: visualSpan,
-          sourceRange: state.frequencyRange,
-        });
-        const finalRange = mirrored.needsRetune
-          ? mirrored.range
-          : state.frequencyRange;
-        if (mirrored.needsRetune) {
-          // Typed entries are discrete commands: flush any pending pan so an
-          // older gesture cannot arrive after the explicit frequency.
-          handleFrequencyRangeChange(mirrored.range, "typed");
-        }
-        const finalCenter = (finalRange.min + finalRange.max) / 2;
-        if (nextCenterFrequencyHz < 0) {
-          // Below DC is display-only mirroring: keep the current zoom and
-          // present the requested signed center from the (possibly retuned)
-          // positive acquisition.
-          setVizPanOffset(nextCenterFrequencyHz - finalCenter);
-          return;
-        }
-        // Typing a center near the acquisition edge at 1x cannot stay at 1x:
-        // the viewport would have to hang past the bound. Zoom just enough
-        // that the requested center fits (e.g. 360 kHz in a [0, 3.2 MHz]
-        // window focuses to ~4.4x on [0, 720 kHz] instead of snapping back
-        // to the 1.6 MHz hardware center).
-        const view = getZoomedViewForCenterFrequency({
-          hardwareRange: finalRange,
-          currentZoom: state.vizZoom,
-          currentPan: mirrored.needsRetune ? 0 : state.vizPanOffset,
-          requestedCenterHz: nextCenterFrequencyHz,
-        });
-        setVizZoom(view.zoom);
-        setVizPanOffset(view.pan);
-        return;
-      }
-
-      const sourceCenterFrequencyHz = mapDisplayFrequencyToSource(
-        nextCenterFrequencyHz,
-      );
-      const nextRange = resolveExplicitCenterFrequencyRange(
-        state.frequencyRange,
-        sourceCenterFrequencyHz,
-      );
-      if (!nextRange) return;
-
-      // Explicit center entry is a source tune, not a zoom gesture. Preserve
-      // the acquisition width and move the source window to the requested
-      // center — then zoom/pan so the requested center is actually on screen.
-      // Without the second step, typing 360 kHz into a [0, 3.2 MHz] window
-      // retunes to [0, 3.2 MHz] with pan 0 and the display snaps back to the
-      // 1.6 MHz hardware center instead of focusing on 360 kHz.
-      const hardwareChanged =
-        nextRange.min !== state.frequencyRange.min ||
-        nextRange.max !== state.frequencyRange.max;
-      if (hardwareChanged) {
-        handleFrequencyRangeChange(nextRange, "typed");
-      }
-      const view = getZoomedViewForCenterFrequency({
-        hardwareRange: nextRange,
+      const view = resolveTypedCenterFrequencyView({
+        sourceRange: state.frequencyRange,
+        requestedCenterHz: nextCenterFrequencyHz,
         currentZoom: state.vizZoom,
-        currentPan: 0,
-        requestedCenterHz: sourceCenterFrequencyHz,
+        allowNegativeFrequencies,
       });
+      if (!view) return;
+      if (view.retuned) {
+        handleFrequencyRangeChange(view.frequencyRange, "typed");
+      }
       setVizZoom(view.zoom);
       setVizPanOffset(view.pan);
     },
@@ -1710,7 +1651,6 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
       setVizPanOffset,
       setVizZoom,
       state.frequencyRange,
-      state.vizPanOffset,
       state.vizZoom,
       txSampleRateHz,
       txViewerSampleRateHz,
@@ -3130,13 +3070,7 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
                   <>
                     {isCenterFrequencyEditing ? (
                       <EditableCenterFrequency
-                        centerFrequencyHz={
-                          allowNegativeFrequencies && fftFrequencyRange
-                            ? (fftFrequencyRange.min + fftFrequencyRange.max) /
-                                2 +
-                              vizPanOffset
-                            : fftCenterFrequencyHz
-                        }
+                        centerFrequencyHz={fftCenterFrequencyHz + vizPanOffset}
                         onCenterFrequencyChange={handleCenterFrequencyChange}
                         onClose={() => setIsCenterFrequencyEditing(false)}
                         allowNegativeFrequencies={allowNegativeFrequencies}

@@ -12,6 +12,7 @@ import { formatFrequency } from "@n-apt/math/frequency";
 import {
   createCanvasVfoAxisContext,
   drawVfoAxis,
+  VFO_EDGE_LABEL_INSET_PX,
 } from "@n-apt/layout/rendering/vfoAxis";
 import {
   resolveVfoOptions,
@@ -89,7 +90,12 @@ const TickLabel = styled.span<{
   $orientation: VfoOrientation;
 }>`
   position: absolute;
-  left: ${({ $left }) => `${$left}%`};
+  left: ${({ $left, $edge }) =>
+    $edge === "left"
+      ? `calc(${$left}% + ${VFO_EDGE_LABEL_INSET_PX}px)`
+      : $edge === "right"
+        ? `calc(${$left}% - ${VFO_EDGE_LABEL_INSET_PX}px)`
+        : `${$left}%`};
   top: ${({ $orientation }) => ($orientation === "top" ? "10px" : "auto")};
   bottom: ${({ $orientation }) => ($orientation === "top" ? "auto" : "10px")};
   transform: ${({ $edge }) =>

@@ -3,9 +3,42 @@
  * pinch geometry. Kept free of React and DOM so both nodes share one source of
  * truth for how a gesture becomes a view.
  */
-import { formatFrequency } from "@n-apt/math/frequency";
+import {
+  clampCenteredFrequencyRange,
+  formatFrequency,
+} from "@n-apt/math/frequency";
 import type { FrequencyRange } from "@n-apt/consts/types";
 import { VISUALIZER_MAX_ZOOM } from "@n-apt/consts/visualizerControls";
+
+/** Base VFO span follows the acquired sample rate, not a narrower display range. */
+export const getWaterfallSourceFrequencyRange = ({
+  sampleRateHz,
+  centerFrequencyHz,
+  fallbackRange,
+}: {
+  sampleRateHz?: number | null;
+  centerFrequencyHz?: number | null;
+  fallbackRange?: FrequencyRange | null;
+}): FrequencyRange | null => {
+  if (
+    typeof sampleRateHz === "number" &&
+    Number.isFinite(sampleRateHz) &&
+    sampleRateHz > 0 &&
+    typeof centerFrequencyHz === "number" &&
+    Number.isFinite(centerFrequencyHz)
+  ) {
+    return clampCenteredFrequencyRange(centerFrequencyHz, sampleRateHz, 0);
+  }
+  if (
+    fallbackRange &&
+    Number.isFinite(fallbackRange.min) &&
+    Number.isFinite(fallbackRange.max) &&
+    fallbackRange.max > fallbackRange.min
+  ) {
+    return fallbackRange;
+  }
+  return null;
+};
 
 export const formatMiniVfoFrequency = (frequencyHz: number) =>
   formatFrequency(frequencyHz, {

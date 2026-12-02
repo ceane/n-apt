@@ -14,6 +14,7 @@ import {
   MIN_PHASE_DEG,
 } from "@n-apt/spectrum/public/phaseSpectrum";
 import { resampleNearestInto } from "@n-apt/math/resampleNearest";
+import { formatSampleRate } from "@n-apt/demodulation/react-flow/nodes/iqPlanePlot";
 import type { ColormapData, RgbTuple } from "@n-apt/consts/colormaps";
 import { Vfo } from "@n-apt/layout/vfo/Vfo";
 import { EditableCenterFrequency } from "@n-apt/ui/EditableCenterFrequency";
@@ -23,8 +24,8 @@ import type { VfoTunerPersistedView } from "@n-apt/demodulation/react-flow/nodes
 import { useNodeFastSnapshot } from "@n-apt/demodulation/react-flow/nodes/useNodeFastSnapshot";
 import { usePersistDemodNodeData } from "@n-apt/demodulation/react-flow/nodes/usePersistDemodNodeData";
 import { createWaterfallSourceFeed } from "@n-apt/demodulation/react-flow/nodes/waterfallSourceBuffer";
+import { getWaterfallSourceFrequencyRange } from "@n-apt/demodulation/react-flow/nodes/waterfallView";
 import {
-  formatWaterfallSpan,
   WATERFALL_CONTROL_RAIL_WIDTH,
   WATERFALL_NODE_HEIGHT,
   WATERFALL_NODE_WIDTH,
@@ -385,8 +386,26 @@ export const PhaseWaterfallNode: React.FC<PhaseWaterfallNodeProps> = ({
     [persistNodeDataDebounced, phaseDbMin],
   );
 
+  const sourceFrequencyRange = useMemo(
+    () =>
+      getWaterfallSourceFrequencyRange({
+        sampleRateHz: activeSourceDerived.sampleRateHz,
+        centerFrequencyHz:
+          spectrumFrequencyRange &&
+          Number.isFinite(spectrumFrequencyRange.min) &&
+          Number.isFinite(spectrumFrequencyRange.max)
+            ? (spectrumFrequencyRange.min + spectrumFrequencyRange.max) / 2
+            : activeSourceDerived.sdrSettings?.center_frequency,
+        fallbackRange: spectrumFrequencyRange,
+      }),
+    [
+      activeSourceDerived.sampleRateHz,
+      activeSourceDerived.sdrSettings?.center_frequency,
+      spectrumFrequencyRange,
+    ],
+  );
   const resolvedRange = useMemo<FrequencyRange>(() => {
-    const candidate = frequencyRange ?? spectrumFrequencyRange;
+    const candidate = sourceFrequencyRange ?? frequencyRange;
     if (
       candidate &&
       Number.isFinite(candidate.min) &&
@@ -396,7 +415,7 @@ export const PhaseWaterfallNode: React.FC<PhaseWaterfallNodeProps> = ({
       return { min: candidate.min, max: candidate.max };
     }
     return { min: 0, max: 1 };
-  }, [frequencyRange, spectrumFrequencyRange]);
+  }, [frequencyRange, sourceFrequencyRange]);
 
   const vfo = useVfoTuner({
     frequencyRange: resolvedRange,
@@ -479,8 +498,8 @@ export const PhaseWaterfallNode: React.FC<PhaseWaterfallNodeProps> = ({
               ZOOM {vfo.zoom.toFixed(1)}x
             </ZoomReadout>
             <MetaText>
-              SPAN:{" "}
-              {formatWaterfallSpan(vfo.visibleRange.max - vfo.visibleRange.min)}
+              <MetaInfoLabel>SAMPLE RATE:</MetaInfoLabel>
+              {formatSampleRate(activeSourceDerived.sampleRateHz ?? null)}
             </MetaText>
             <MetaText>
               <MetaInfoLabel>FFT SIZE:</MetaInfoLabel> {fftSize}
