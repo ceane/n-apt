@@ -63,7 +63,7 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
   let dbMin    = uniforms[2].x;
   let dbMax    = uniforms[2].y;
   let wfSmooth = uniforms[2].z > 0.5;
-  let historyZoom = max(uniforms[2].w, 1.0);
+  let historyZoom = uniforms[2].w;
 
   // uniforms[3] = immutable-history normalized pan, bin subset mode, bin parity
   let historyPan = uniforms[3].x;
@@ -81,15 +81,13 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
   let displayRow = clamp(i32(floor(yIn)), 0, texH - 1);
 
   // Map display x → bin index
-  // Use center-aligned sampling (px + 0.5) to avoid sub-pixel flickering
-  let xCenter = xIn + 0.5;
-  let displayX = xCenter / max(plotW, 1.0);
+  // Fragment coordinates already point at pixel centers.
+  let displayX = xIn / max(plotW, 1.0);
   let sourceX = 0.5 + (displayX - 0.5) / historyZoom;
-  let sampledSourceX = clamp(
-    sourceX + historyPan,
-    0.0,
-    1.0,
-  );
+  let sampledSourceX = sourceX + historyPan;
+  if (sampledSourceX < 0.0 || sampledSourceX > 1.0) {
+    return bg;
+  }
   let selectedBinCount = max(1.0, ceil(fTexW / 2.0));
   let sourceBinCount = select(fTexW, selectedBinCount, binSubsetMode == 1);
   // Preserve discrete FFT-bin edges once zoom gives each visible bin enough
@@ -104,7 +102,7 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
   if (wfSmooth && !isSteps) {
     // SMOOTH MODE: linear interpolation between adjacent bins
     let lenMinusOne = max(sourceBinCount - 1.0, 1.0);
-    // Scale xCenter to [0, lenMinusOne] range for interpolation
+    // Scale the source coordinate to [0, lenMinusOne] for interpolation
     let exactIdx = sampledSourceX * lenMinusOne;
     let selectedBinFloor = i32(floor(exactIdx));
     let selectedBinCeil  = min(selectedBinFloor + 1, i32(sourceBinCount) - 1);

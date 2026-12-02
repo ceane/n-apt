@@ -97,7 +97,7 @@ const Header = styled.div`
   gap: 6px;
   background: ${({ theme }) => theme.colors.surface};
   padding: 6px 12px;
-  border-bottom: 1px solid ${({ theme }) => theme.colors.border};
+  border-bottom: 0;
 `;
 
 const HeaderTop = styled.div`

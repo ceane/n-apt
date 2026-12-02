@@ -283,6 +283,10 @@ export const FIFOWaterfall = memo<FIFOWaterfallProps>(
     const standaloneWaveform = waveformFeed ? null : waveform;
     const lastAppendedWaveformRef = useRef<Float32Array | null>(null);
     const lastAppendedWaveformSnapshotRef = useRef<Float32Array | null>(null);
+    const lastPaletteReplayKeyRef = useRef<string | null>(null);
+    const onWaterfallBufferChangeRef = useRef(onWaterfallBufferChange);
+    onWaterfallBufferChangeRef.current = onWaterfallBufferChange;
+    const isReplayingHistoryRef = useRef(false);
     const hasDrawnWaveformRef = useRef(false);
     const liveDrawRef = useRef<
       ((waveform: Float32Array, appendRow?: boolean) => void) | null
@@ -310,6 +314,10 @@ export const FIFOWaterfall = memo<FIFOWaterfallProps>(
     const [rendererMode, setRendererMode] = useState<
       "initializing" | "webgpu" | "2d"
     >(() => (forceCanvas2D || !isWebGPUSupported() ? "2d" : "initializing"));
+    const paletteReplayKey =
+      rendererMode === "2d" && waveformFeed?.replayHistory
+        ? colormapName
+        : null;
     const [rendererError, setRendererError] = useState<string | null>(null);
     const {
       drawWebGPUFIFOWaterfall,
@@ -564,7 +572,10 @@ export const FIFOWaterfall = memo<FIFOWaterfallProps>(
       if (!buffer) return;
 
       const drawFrame = (renderWaveform: Float32Array, appendRow = true) => {
-        const freezeAfterPreview = isPaused && hasDrawnWaveformRef.current;
+        const freezeAfterPreview =
+          !isReplayingHistoryRef.current &&
+          isPaused &&
+          hasDrawnWaveformRef.current;
         // Prop/effect redraws can be caused by zoom, pan, theme, or layout.
         // Feed notifications explicitly opt into a new history row, including
         // when the producer reuses and mutates the same typed-array object.
@@ -734,6 +745,25 @@ export const FIFOWaterfall = memo<FIFOWaterfallProps>(
 
     useEffect(() => {
       if (!waveformFeed || rendererMode === "initializing") return;
+      const previousPaletteReplayKey = lastPaletteReplayKeyRef.current;
+      const paletteChanged = previousPaletteReplayKey !== paletteReplayKey;
+      lastPaletteReplayKeyRef.current = paletteReplayKey;
+      const shouldReplayPaletteHistory =
+        previousPaletteReplayKey !== null &&
+        paletteReplayKey !== null &&
+        paletteChanged &&
+        waveformFeed.replayHistory;
+      if (shouldReplayPaletteHistory) {
+        const buffer = localBufferRef.current;
+        const dimensions = bufferDimsRef.current;
+        if (buffer && dimensions) {
+          fillWaterfallBuffer(buffer, dimensions.width, dimensions.height);
+          hasDrawnWaveformRef.current = false;
+          lastAppendedWaveformRef.current = null;
+          lastAppendedWaveformSnapshotRef.current = null;
+          onWaterfallBufferChangeRef.current?.(buffer);
+        }
+      }
       if (!waveformFeed.replayHistory) {
         const current = waveformFeed.getCurrent();
         if (current?.length) {
@@ -742,7 +772,8 @@ export const FIFOWaterfall = memo<FIFOWaterfallProps>(
           liveDrawRef.current?.(current, true);
         }
       }
-      return waveformFeed.subscribe((nextWaveform) => {
+      isReplayingHistoryRef.current = shouldReplayPaletteHistory;
+      const unsubscribe = waveformFeed.subscribe((nextWaveform) => {
         if (!nextWaveform.length) return;
         if (!hasFeedFrameRef.current) {
           hasFeedFrameRef.current = true;
@@ -751,7 +782,9 @@ export const FIFOWaterfall = memo<FIFOWaterfallProps>(
         lastWaveformRef.current = nextWaveform;
         liveDrawRef.current?.(nextWaveform, true);
       });
-    }, [waveformFeed, rendererMode]);
+      isReplayingHistoryRef.current = false;
+      return unsubscribe;
+    }, [waveformFeed, rendererMode, paletteReplayKey]);
 
     useEffect(
       () => () => cleanupWebGPUFIFOWaterfall(),

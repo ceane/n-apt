@@ -88,7 +88,7 @@ const Header = styled.div`
   min-width: 0;
   background: ${({ theme }) => theme.colors.surface};
   padding: 5px 12px;
-  border-bottom: 1px solid ${({ theme }) => theme.colors.border};
+  border-bottom: 0;
 `;
 
 const HeaderTop = styled.div`
@@ -103,6 +103,7 @@ const HeaderTop = styled.div`
 const SnapshotActions = styled.div`
   display: flex;
   align-items: center;
+  justify-content: center;
   min-height: 22px;
   padding: 0 2px;
 `;
@@ -282,8 +283,12 @@ const Plot = styled.div<{ $zoomed: boolean; $panning: boolean }>`
 
 const ControlRail = styled.aside`
   box-sizing: border-box;
+  position: relative;
+  z-index: 2;
   width: ${WATERFALL_CONTROL_RAIL_WIDTH}px;
   flex: 0 0 ${WATERFALL_CONTROL_RAIL_WIDTH}px;
+  height: calc(100% + 56px);
+  margin-top: -56px;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -564,7 +569,7 @@ export const IQPlaneNode: React.FC<IQPlaneNodeProps> = ({
       | boolean
       | undefined,
     disabled: !hasCurrentSourceIq,
-    showStatsToggle: false,
+    showStatsToggle: true,
     captureCanvasRef: canvasRef,
     getCaptureCanvas,
     persistNodeData: persistNodeDataDebounced,

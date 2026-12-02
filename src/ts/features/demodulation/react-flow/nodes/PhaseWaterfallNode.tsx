@@ -106,7 +106,7 @@ const Header = styled.div`
   gap: 6px;
   background: ${({ theme }) => theme.colors.surface};
   padding: 6px 12px;
-  border-bottom: 1px solid ${({ theme }) => theme.colors.border};
+  border-bottom: 0;
 `;
 
 const HeaderTop = styled.div`
@@ -269,10 +269,16 @@ const WaterfallPlot = styled.div`
 
 const ControlRail = styled.aside`
   box-sizing: border-box;
+  position: relative;
+  z-index: 2;
   width: ${WATERFALL_CONTROL_RAIL_WIDTH}px;
   flex: 0 0 ${WATERFALL_CONTROL_RAIL_WIDTH}px;
+  height: calc(100% + 56px);
+  margin-top: -56px;
   min-height: 0;
   display: flex;
+  flex-direction: column;
+  align-items: stretch;
   padding: 8px 4px;
   border-left: 1px solid ${({ theme }) => theme.colors.border};
   background: ${({ theme }) => theme.colors.surface};

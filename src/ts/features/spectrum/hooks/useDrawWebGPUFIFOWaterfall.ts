@@ -722,7 +722,7 @@ export function useDrawWebGPUFIFOWaterfall() {
         s.uniforms[8] = fftMin;
         s.uniforms[9] = fftMax;
         s.uniforms[10] = wfSmooth ? 1.0 : 0.0;
-        s.uniforms[11] = Math.max(1, historyZoom);
+        s.uniforms[11] = Math.max(Number.EPSILON, historyZoom);
 
         // uniforms[3] = immutable-history pan, bin subset mode, bin parity
         s.uniforms[12] = historyPan;
