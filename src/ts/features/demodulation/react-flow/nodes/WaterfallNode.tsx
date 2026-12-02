@@ -980,7 +980,6 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
     zoomPanEnabled: true,
     retuneWhenUnzoomed: true,
     sessionKey: waterfallSessionKey,
-    viewSyncKey: `${sourceMode}:${roleSourceId ?? "none"}${data.sourceRole === "tx" ? ":tx" : ""}`,
     vfoTestId: "waterfall-analysis-vfo",
     // A pinch over the viewport supersedes any in-flight brush stroke.
     onPinchStart: () => {

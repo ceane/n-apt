@@ -525,7 +525,6 @@ export const IQPlaneNode: React.FC<IQPlaneNodeProps> = ({
     zoomPanEnabled: true,
     retuneWhenUnzoomed: true,
     sessionKey: `${sourceMode}:${activeSourceId ?? "none"}`,
-    viewSyncKey: `${sourceMode}:${activeSourceId ?? "none"}`,
     vfoTestId: "iq-plane-vfo",
     initialView: {
       zoom: persistedNodeData.vfoZoom as number | undefined,

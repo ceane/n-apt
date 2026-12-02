@@ -461,7 +461,6 @@ export const AmplitudeWaterfallNode: React.FC<AmplitudeWaterfallNodeProps> = ({
     zoomPanEnabled: true,
     retuneWhenUnzoomed: true,
     sessionKey: `${sourceMode}:${activeSourceId ?? "none"}`,
-    viewSyncKey: `${sourceMode}:${activeSourceId ?? "none"}`,
     vfoTestId: "amplitude-waterfall-vfo",
     initialView: {
       zoom: persistedNodeData.vfoZoom as number | undefined,

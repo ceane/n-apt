@@ -447,7 +447,6 @@ export const PhaseWaterfallNode: React.FC<PhaseWaterfallNodeProps> = ({
     // the band to move at all.
     retuneWhenUnzoomed: true,
     sessionKey: `${sourceMode}:${activeSourceId ?? "none"}`,
-    viewSyncKey: `${sourceMode}:${activeSourceId ?? "none"}`,
     vfoTestId: "phase-waterfall-vfo",
     initialView: {
       zoom: persistedNodeData.vfoZoom as number | undefined,

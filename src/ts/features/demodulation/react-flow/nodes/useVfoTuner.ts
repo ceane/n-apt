@@ -6,10 +6,7 @@ import { sendFrequencyRange } from "@n-apt/redux/thunks/websocketThunks";
 import { clampCenteredFrequencyRange } from "@n-apt/math/frequency";
 import { mapDisplayFrequencyToSource } from "@n-apt/math/basebandMirror";
 import type { FrequencyRange } from "@n-apt/consts/types";
-import {
-  getZoomedViewForCenterFrequency,
-  resolveTypedCenterFrequencyView,
-} from "@n-apt/spectrum/public/visualizationZoom";
+import { resolveTypedCenterFrequencyView } from "@n-apt/spectrum/public/visualizationZoom";
 import {
   createDeviceOptionScheduler,
   type DeviceOptionScheduler,
@@ -32,8 +29,6 @@ export interface VfoTunerOptions {
   zoomPanEnabled: boolean;
   /** Changing this clears user tuning, so the VFO re-centers on the range. */
   sessionKey: string | number;
-  /** Share the absolute center and frequency span with views of this source. */
-  viewSyncKey?: string | number;
   /** testid of the VFO axis, used to decide whether a wheel intends to tune. */
   vfoTestId: string;
   /** Called when a two-pointer pinch begins, so the host can clear its gestures. */
@@ -59,17 +54,6 @@ export interface VfoTunerPersistedView {
   isLocked: boolean;
 }
 
-interface SharedVfoView {
-  centerFrequencyHz: number;
-  spanHz: number;
-}
-
-const sharedVfoViews = new Map<string | number, SharedVfoView>();
-const sharedVfoSubscribers = new Map<
-  string | number,
-  Set<(view: SharedVfoView) => void>
->();
-
 const frequencyValuesEqual = (left: number, right: number): boolean => {
   const toleranceHz = Math.max(
     0.01,
@@ -78,54 +62,9 @@ const frequencyValuesEqual = (left: number, right: number): boolean => {
   return Math.abs(left - right) <= toleranceHz;
 };
 
-const sharedVfoViewsEqual = (
-  left: SharedVfoView,
-  right: SharedVfoView,
-): boolean => {
-  return frequencyValuesEqual(left.centerFrequencyHz, right.centerFrequencyHz);
-};
-
 const frequencyRangesEqual = (left: FrequencyRange, right: FrequencyRange) =>
   frequencyValuesEqual(left.min, right.min) &&
   frequencyValuesEqual(left.max, right.max);
-
-const getSharedViewFromState = ({
-  frequencyRange,
-  allowNegativeFrequencies,
-  zoom,
-  panHz,
-  vfoFrequency,
-}: {
-  frequencyRange: FrequencyRange;
-  allowNegativeFrequencies: boolean;
-  zoom: number;
-  panHz: number;
-  vfoFrequency: number;
-}): SharedVfoView => {
-  const fullSpan = Math.max(1, frequencyRange.max - frequencyRange.min);
-  const baseRange =
-    Number.isFinite(vfoFrequency) && vfoFrequency !== 0
-      ? clampCenteredFrequencyRange(
-          mapDisplayFrequencyToSource(vfoFrequency),
-          fullSpan,
-          0,
-        )
-      : frequencyRange;
-  const baseCenter = (baseRange.min + baseRange.max) / 2;
-  const viewSpan = fullSpan / Math.max(1, zoom);
-  const halfViewSpan = viewSpan / 2;
-  const minPan = allowNegativeFrequencies
-    ? Number.NEGATIVE_INFINITY
-    : baseRange.min + halfViewSpan - baseCenter;
-  const maxPan = allowNegativeFrequencies
-    ? Number.POSITIVE_INFINITY
-    : baseRange.max - halfViewSpan - baseCenter;
-  const clampedPan = Math.max(minPan, Math.min(maxPan, panHz));
-  return {
-    centerFrequencyHz: baseCenter + clampedPan,
-    spanHz: viewSpan,
-  };
-};
 
 export interface VfoTuner {
   zoom: number;
@@ -189,7 +128,6 @@ export const useVfoTuner = ({
   allowNegativeFrequencies,
   zoomPanEnabled,
   sessionKey,
-  viewSyncKey,
   vfoTestId,
   onPinchStart,
   tuneHardware,
@@ -215,37 +153,9 @@ export const useVfoTuner = ({
   const [isLocked, setIsLocked] = useState(
     () => initialView?.isLocked ?? false,
   );
-  const frequencyRangeRef = useRef(frequencyRange);
-  frequencyRangeRef.current = frequencyRange;
-  const zoomRef = useRef(zoom);
-  zoomRef.current = zoom;
   const previousRangeCenterRef = useRef(
     (frequencyRange.min + frequencyRange.max) / 2,
   );
-  const allowNegativeFrequenciesRef = useRef(allowNegativeFrequencies);
-  allowNegativeFrequenciesRef.current = allowNegativeFrequencies;
-  const currentViewRef = useRef<SharedVfoView>(
-    getSharedViewFromState({
-      frequencyRange,
-      allowNegativeFrequencies,
-      zoom,
-      panHz,
-      vfoFrequency,
-    }),
-  );
-  currentViewRef.current = getSharedViewFromState({
-    frequencyRange,
-    allowNegativeFrequencies,
-    zoom,
-    panHz,
-    vfoFrequency,
-  });
-  const localSharedViewListenerRef = useRef<
-    ((view: SharedVfoView) => void) | null
-  >(null);
-  const skipSharedViewPublishRef = useRef(false);
-  const localTypedCenterRef = useRef<number | null>(null);
-
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const userTunedRef = useRef(
     Number.isFinite(initialView?.vfoFrequencyHz) &&
@@ -269,98 +179,6 @@ export const useVfoTuner = ({
   } | null>(null);
   const onPinchStartRef = useRef(onPinchStart);
   onPinchStartRef.current = onPinchStart;
-
-  useEffect(() => {
-    if (viewSyncKey === undefined) return;
-    skipSharedViewPublishRef.current = false;
-    let subscribers = sharedVfoSubscribers.get(viewSyncKey);
-    if (!subscribers) {
-      subscribers = new Set();
-      sharedVfoSubscribers.set(viewSyncKey, subscribers);
-    }
-    const listener = (view: SharedVfoView) => {
-      localTypedCenterRef.current = null;
-      const range = frequencyRangeRef.current;
-      const fullSpan = Math.max(1, range.max - range.min);
-      const targetRange = clampCenteredFrequencyRange(
-        mapDisplayFrequencyToSource(view.centerFrequencyHz),
-        fullSpan,
-        0,
-      );
-      pendingViewRangeRef.current = frequencyRangesEqual(targetRange, range)
-        ? null
-        : targetRange;
-      const targetRangeCenter = (targetRange.min + targetRange.max) / 2;
-      if (allowNegativeFrequenciesRef.current && view.centerFrequencyHz < 0) {
-        setPanHz(view.centerFrequencyHz - targetRangeCenter);
-      } else {
-        // Keep the receiving node's zoom unless it needs to zoom further to
-        // center the shared frequency. Otherwise it can publish a clamped
-        // center back to the node where the user typed the frequency.
-        const nextView = getZoomedViewForCenterFrequency({
-          hardwareRange: targetRange,
-          currentZoom: zoomRef.current,
-          currentPan: 0,
-          requestedCenterHz: view.centerFrequencyHz,
-        });
-        setZoom(nextView.zoom);
-        setPanHz(nextView.pan);
-      }
-      setVfoFrequency(view.centerFrequencyHz);
-      userTunedRef.current =
-        Number.isFinite(view.centerFrequencyHz) && view.centerFrequencyHz !== 0;
-    };
-    localSharedViewListenerRef.current = listener;
-    subscribers.add(listener);
-    const sharedView = sharedVfoViews.get(viewSyncKey);
-    if (sharedView) {
-      skipSharedViewPublishRef.current = true;
-      listener(sharedView);
-    } else {
-      sharedVfoViews.set(viewSyncKey, currentViewRef.current);
-    }
-    return () => {
-      subscribers?.delete(listener);
-      if (subscribers?.size === 0) {
-        sharedVfoSubscribers.delete(viewSyncKey);
-        sharedVfoViews.delete(viewSyncKey);
-      }
-      if (localSharedViewListenerRef.current === listener) {
-        localSharedViewListenerRef.current = null;
-      }
-    };
-  }, [viewSyncKey]);
-
-  useEffect(() => {
-    if (viewSyncKey === undefined) return;
-    if (skipSharedViewPublishRef.current) {
-      skipSharedViewPublishRef.current = false;
-      return;
-    }
-    const view = currentViewRef.current;
-    const localTypedCenter = localTypedCenterRef.current;
-    if (localTypedCenter !== null) {
-      if (frequencyValuesEqual(localTypedCenter, view.centerFrequencyHz)) return;
-      localTypedCenterRef.current = null;
-    }
-    const lastSharedView = sharedVfoViews.get(viewSyncKey);
-    // Receivers can reconstruct the same absolute view with tiny floating-point
-    // differences. Treat those as the same view so nodes do not echo a shared
-    // VFO update back and forth indefinitely.
-    if (lastSharedView && sharedVfoViewsEqual(lastSharedView, view)) return;
-    sharedVfoViews.set(viewSyncKey, view);
-    for (const listener of sharedVfoSubscribers.get(viewSyncKey) ?? []) {
-      if (listener !== localSharedViewListenerRef.current) listener(view);
-    }
-  }, [
-    allowNegativeFrequencies,
-    frequencyRange.max,
-    frequencyRange.min,
-    panHz,
-    vfoFrequency,
-    viewSyncKey,
-    zoom,
-  ]);
 
   // A scroll or drag burst emits far more events than the receiver can usefully
   // retune on. Publish the first value immediately (so a gesture stays
@@ -396,7 +214,6 @@ export const useVfoTuner = ({
   useEffect(() => {
     if (previousSessionKeyRef.current === sessionKey) return;
     previousSessionKeyRef.current = sessionKey;
-    localTypedCenterRef.current = null;
     userTunedRef.current = false;
     pendingViewRangeRef.current = null;
   }, [sessionKey]);
@@ -432,7 +249,7 @@ export const useVfoTuner = ({
 
     // A changed acquisition center means the radio (or source) actually
     // retuned. Follow it while retaining each node's zoom. Pan-only gestures
-    // leave the acquisition center unchanged and remain view-local/shared.
+    // leave the acquisition center unchanged.
     setVfoFrequency(nextRangeCenter);
     setPanHz(0);
     userTunedRef.current = true;
@@ -534,7 +351,6 @@ export const useVfoTuner = ({
 
       const { min, max } = view.frequencyRange;
       const center = (min + max) / 2;
-      localTypedCenterRef.current = view.retuned ? null : center + view.pan;
       pendingViewRangeRef.current = view.retuned ? view.frequencyRange : null;
       if (view.retuned) {
         rangePublisherRef.current?.submit(view.frequencyRange, "immediate");

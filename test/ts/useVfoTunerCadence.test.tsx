@@ -3,6 +3,34 @@ import { useVfoTuner } from "@n-apt/demodulation/react-flow/nodes/useVfoTuner";
 
 jest.mock("@n-apt/redux", () => ({ useAppDispatch: () => jest.fn() }));
 
+it("keeps zoom and pan local when nodes use the same source", () => {
+  const tuneHardware = jest.fn();
+  const options = {
+    frequencyRange: { min: 0, max: 3_200_000 },
+    allowNegativeFrequencies: false,
+    zoomPanEnabled: true,
+    sessionKey: "shared-source",
+    tuneHardware,
+  };
+  const { result } = renderHook(() => ({
+    first: useVfoTuner({ ...options, vfoTestId: "first" }),
+    second: useVfoTuner({ ...options, vfoTestId: "second" }),
+  }));
+
+  act(() => {
+    result.current.first.setZoom(4);
+    result.current.first.setPanHz(-1_000_000);
+  });
+
+  expect(result.current.first.visibleRange).toEqual({
+    min: 200_000,
+    max: 1_000_000,
+  });
+  expect(result.current.second.zoom).toBe(1);
+  expect(result.current.second.visibleRange).toEqual(options.frequencyRange);
+  expect(tuneHardware).not.toHaveBeenCalled();
+});
+
 it.each([
   { min: 0, max: 3_200_000, retuned: false, expectedMin: 0, expectedMax: 712_000 },
   { min: 18_000, max: 3_218_000, retuned: false, expectedMin: 18_000, expectedMax: 694_000 },
@@ -14,7 +42,6 @@ it.each([
     allowNegativeFrequencies: false,
     zoomPanEnabled: true,
     sessionKey: "shared-source",
-    viewSyncKey: "shared-source",
     tuneHardware,
   };
   const { result, rerender } = renderHook(
@@ -29,7 +56,8 @@ it.each([
   if (retuned) {
     expect(tuneHardware).toHaveBeenCalledWith({ min: 0, max: 3_200_000 });
     rerender({ frequencyRange: { min: 0, max: 3_200_000 } });
-    expect(result.current.second.displayCenterFrequencyHz).toBeCloseTo(356_000);
+    expect(result.current.second.displayCenterFrequencyHz).toBe(1_600_000);
+    expect(result.current.second.zoom).toBe(1);
   } else {
     expect(tuneHardware).not.toHaveBeenCalled();
     expect(result.current.second.displayCenterFrequencyHz).toBe((min + max) / 2);
