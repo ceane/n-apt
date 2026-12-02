@@ -76,7 +76,7 @@ describe("PhaseWaterfallNode VFO", () => {
     renderNode();
     expect(latestProps().historyZoom).toBe(1);
 
-    fireEvent.wheel(viewport(), { deltaY: -300, ctrlKey: true });
+    fireEvent.wheel(vfo(), { deltaY: -300, ctrlKey: true });
 
     expect(latestProps().historyZoom).toBeGreaterThan(1);
   });
@@ -84,7 +84,7 @@ describe("PhaseWaterfallNode VFO", () => {
   it("pans the retained history when scrolling a zoomed view", () => {
     renderNode();
 
-    fireEvent.wheel(viewport(), { deltaY: -300, ctrlKey: true });
+    fireEvent.wheel(vfo(), { deltaY: -300, ctrlKey: true });
     expect(latestProps().historyZoom).toBeGreaterThan(1);
     expect(latestProps().historyPan).toBe(0);
 
