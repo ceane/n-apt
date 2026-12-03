@@ -127,6 +127,7 @@ export type ComposeIqPlaneSnapshotOptions = {
 export const composeIqPlaneSnapshotCanvas = ({
   sourceCanvas,
   outputCanvas,
+  frequencyRange,
   centerFrequencyHz,
   devicePixelRatio = 1,
   theme,
@@ -152,7 +153,7 @@ export const composeIqPlaneSnapshotCanvas = ({
   context.imageSmoothingEnabled = false;
   context.drawImage(sourceCanvas, 0, headerHeight);
   if (showVfo) {
-    const label = formatFrequency(centerFrequencyHz, {
+    const formatLabel = (frequency: number) => formatFrequency(frequency, {
       precisionMHz: 4,
       precisionKHz: 2,
       trimTrailingZeros: true,
@@ -161,7 +162,15 @@ export const composeIqPlaneSnapshotCanvas = ({
     context.font = `600 ${12 * devicePixelRatio}px "JetBrains Mono", monospace`;
     context.textAlign = "center";
     context.textBaseline = "middle";
-    context.fillText(`○  ${label}`, width / 2, headerHeight / 2);
+    context.fillText(`○  ${formatLabel(centerFrequencyHz)}`, width / 2, headerHeight / 2);
+    if (frequencyRange) {
+      const inset = 8 * devicePixelRatio;
+      context.fillStyle = theme.textSecondary;
+      context.textAlign = "left";
+      context.fillText(formatLabel(frequencyRange.min), inset, headerHeight / 2);
+      context.textAlign = "right";
+      context.fillText(formatLabel(frequencyRange.max), width - inset, headerHeight / 2);
+    }
   }
 
   return canvas;

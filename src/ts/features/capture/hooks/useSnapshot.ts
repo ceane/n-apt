@@ -2655,8 +2655,8 @@ function buildFastCustomCanvas(
   );
   const ctx = output.getContext("2d");
   if (!ctx) return canvas;
-  ctx.drawImage(canvas, 0, 0);
-  ctx.drawImage(stats, 0, canvas.height);
+  ctx.drawImage(stats, 0, 0);
+  ctx.drawImage(canvas, 0, stats.height);
   return output;
 }
 

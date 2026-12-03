@@ -100,6 +100,9 @@ describe("I/Q plane plotting", () => {
     expect(context.fillRect).toHaveBeenCalledWith(0, 0, 800, 656);
     expect(context.drawImage).toHaveBeenCalledWith(sourceCanvas, 0, 56);
     expect(context.fillText).toHaveBeenCalledWith("○  1.6MHz", 400, 28);
+    expect(context.fillText).toHaveBeenCalledWith("1.428MHz", 16, 28);
+    expect(context.fillText).toHaveBeenCalledWith("1.772MHz", 784, 28);
+    expect(context.fillText).toHaveBeenCalledTimes(3);
     expect(drawVfoAxis).not.toHaveBeenCalled();
   });
 });
