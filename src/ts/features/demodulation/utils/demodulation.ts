@@ -1,4 +1,5 @@
 import {
+  decodeIqToNormalizedFloat32,
   getIqComponentStorageBytes,
   readNormalizedIqComponent,
   type IqSampleEncoding,
@@ -35,6 +36,15 @@ export const shiftIqToBaseband = (
   }
 
   const angularStep = (-2 * Math.PI * frequencyOffsetHz) / sampleRateHz;
+
+  if (frequencyOffsetHz === 0 && state.phase === 0) {
+    const componentCount = samples * 2;
+    const byteLength = componentCount * componentBytes;
+    return decodeIqToNormalizedFloat32(
+      iqData.subarray(0, byteLength),
+      encoding,
+    );
+  }
 
   for (let j = 0; j < samples; j++) {
     const cos = Math.cos(state.phase);

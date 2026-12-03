@@ -11,6 +11,7 @@ import { getFilePlaceholderState } from "@n-apt/app/infrastructure/io/filePlaceh
 import CanvasPlaceholder, {
   type CanvasPlaceholderState,
 } from "@n-apt/ui/CanvasPlaceholder";
+import { formatFrequency } from "@n-apt/math/frequency";
 import { useNodeFastSnapshot } from "@n-apt/demodulation/react-flow/nodes/useNodeFastSnapshot";
 import { usePersistDemodNodeData } from "@n-apt/demodulation/react-flow/nodes/usePersistDemodNodeData";
 import {
@@ -41,6 +42,11 @@ type AptDecodeState = {
 
 const NODE_WIDTH = 880;
 const NODE_HEIGHT = 540;
+const APT_FREQUENCY_FORMAT = {
+  precisionMHz: 5,
+  precisionKHz: 2,
+  trimTrailingZeros: true,
+} as const;
 
 const NodeShell = styled.div`
   box-sizing: border-box;
@@ -106,19 +112,82 @@ const ImageCanvas = styled.canvas`
   image-rendering: pixelated;
 `;
 
-const StatsStrip = styled.div`
-  display: flex;
+const MetadataGrid = styled.div`
+  box-sizing: border-box;
+  display: grid;
   flex: 0 0 auto;
-  align-items: center;
-  gap: 16px;
-  min-height: 32px;
+  grid-auto-flow: column;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(4, auto);
+  column-gap: 20px;
+  row-gap: 5px;
   overflow: hidden;
-  padding: 0 12px;
+  padding: 8px 12px;
   border-top: 1px solid ${({ theme }) => theme.colors.border};
   background: ${({ theme }) => theme.colors.surface};
   color: ${({ theme }) => theme.colors.textSecondary};
   font-size: 10px;
+  line-height: 14px;
+`;
+
+const MetadataItem = styled.div`
+  display: grid;
+  grid-template-columns: 94px minmax(0, 1fr);
+  column-gap: 8px;
+  min-width: 0;
+`;
+
+const MetadataLabel = styled.span`
+  color: ${({ theme }) => theme.colors.textSecondary};
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+`;
+
+const MetadataValue = styled.span`
+  min-width: 0;
+  overflow: hidden;
+  color: ${({ theme }) => theme.colors.textPrimary};
+  text-overflow: ellipsis;
   white-space: nowrap;
+`;
+
+const ConversionProgress = styled.div`
+  position: absolute;
+  z-index: 1001;
+  bottom: 24px;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: min(420px, calc(100% - 48px));
+  transform: translateX(-50%);
+  color: #f3f7ff;
+  font-size: 11px;
+`;
+
+const ConversionProgressTrack = styled.div`
+  flex: 1;
+  height: 8px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+`;
+
+const ConversionProgressFill = styled.div<{ $progress: number }>`
+  width: ${({ $progress }) => `${$progress}%`};
+  height: 100%;
+  border-radius: inherit;
+  background: ${({ theme }) => theme.colors.primary};
+  transition: width 120ms linear;
+`;
+
+const ConversionProgressPercent = styled.span`
+  min-width: 4ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
 `;
 
 const formatSampleRate = (sampleRateHz: number) => {
@@ -132,11 +201,22 @@ const formatSampleRate = (sampleRateHz: number) => {
   return `${Math.round(sampleRateHz)} Hz`;
 };
 
+const formatAptFrequency = (frequencyHz: number) =>
+  formatFrequency(frequencyHz, APT_FREQUENCY_FORMAT).replace(
+    /(GHz|MHz|kHz|Hz)$/,
+    " $1",
+  );
+
 const formatDuration = (seconds: number) => {
   if (!Number.isFinite(seconds) || seconds < 0) return "—";
   const wholeSeconds = Math.floor(seconds);
   const minutes = Math.floor(wholeSeconds / 60);
-  return `${minutes}:${String(wholeSeconds % 60).padStart(2, "0")}`;
+  const remainingSeconds = wholeSeconds % 60;
+  const minuteLabel = minutes === 1 ? "min" : "mins";
+  const secondLabel = remainingSeconds === 1 ? "sec" : "secs";
+  return minutes > 0
+    ? `${minutes} ${minuteLabel} ${remainingSeconds} ${secondLabel}`
+    : `${remainingSeconds} ${secondLabel}`;
 };
 
 const formatEncoding = (encoding?: IqSampleEncoding) => {
@@ -144,7 +224,8 @@ const formatEncoding = (encoding?: IqSampleEncoding) => {
   const signed = encoding?.signed ?? false;
   const storageBits =
     encoding?.storage_bits_per_element ?? (bits === 8 ? 8 : 16);
-  const container = storageBits > bits ? ` in ${storageBits}-bit containers` : "";
+  const container =
+    storageBits > bits ? ` in ${storageBits}-bit containers` : "";
   return `${bits}-bit ${signed ? "signed" : "unsigned"}${container}`;
 };
 
@@ -153,7 +234,9 @@ const getDurationSeconds = (channel: FilePlaybackChannelData) => {
     return 0;
   }
   const storageBytes = getIqComponentStorageBytes(channel.sampleEncoding);
-  const sampleCount = Math.floor(channel.iqData.byteLength / (2 * storageBytes));
+  const sampleCount = Math.floor(
+    channel.iqData.byteLength / (2 * storageBytes),
+  );
   return sampleCount / channel.sampleRateHz;
 };
 
@@ -166,9 +249,8 @@ export const AptNode: React.FC<AptNodeProps> = ({ id, data }) => {
   const stitchState = useAppSelector(
     (state) => state.waterfall.stitchState ?? "idle",
   );
-  const [fileChannel, setFileChannel] = useState<FilePlaybackChannelData | null>(
-    filePlaybackChannelRef.current,
-  );
+  const [fileChannel, setFileChannel] =
+    useState<FilePlaybackChannelData | null>(filePlaybackChannelRef.current);
   const [decodeState, setDecodeState] = useState<AptDecodeState>({
     key: null,
     phase: "idle",
@@ -259,7 +341,9 @@ export const AptNode: React.FC<AptNodeProps> = ({ id, data }) => {
           phase: "error",
           progress: 0,
           error:
-            error instanceof Error ? error.message : "APT image conversion failed.",
+            error instanceof Error
+              ? error.message
+              : "APT image conversion failed.",
         });
       });
 
@@ -270,6 +354,12 @@ export const AptNode: React.FC<AptNodeProps> = ({ id, data }) => {
     decodeState.key === activeFileChannel?.key && decodeState.phase === "ready"
       ? decodeState.image
       : undefined;
+  const isConverting = Boolean(
+    activeFileChannel &&
+    decodeState.key === activeFileChannel.key &&
+    decodeState.phase === "loading",
+  );
+  const conversionProgress = Math.max(0, Math.min(100, decodeState.progress));
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -278,7 +368,11 @@ export const AptNode: React.FC<AptNodeProps> = ({ id, data }) => {
     canvas.height = image.height;
     const context = canvas.getContext("2d");
     if (!context) return;
-    context.putImageData(new ImageData(image.pixels, image.width, image.height), 0, 0);
+    context.putImageData(
+      new ImageData(image.pixels, image.width, image.height),
+      0,
+      0,
+    );
   }, [image]);
 
   const sampleRateHz = activeFileChannel?.sampleRateHz ?? 0;
@@ -301,6 +395,7 @@ export const AptNode: React.FC<AptNodeProps> = ({ id, data }) => {
       source_device: activeFileChannel.fileName,
       custom_stats_only: true,
       custom_stats_lines: [
+        `Center frequency: ${formatAptFrequency(centerFrequencyHz)}`,
         `Sample rate: ${formatSampleRate(activeFileChannel.sampleRateHz)}`,
         `I/Q encoding: ${formatEncoding(activeFileChannel.sampleEncoding)}`,
         `Duration: ${formatDuration(getDurationSeconds(activeFileChannel))}`,
@@ -336,7 +431,8 @@ export const AptNode: React.FC<AptNodeProps> = ({ id, data }) => {
     placeholder = {
       kind: "idle",
       title: "Upload a file from the sidebar",
-      message: "Choose an I/Q file in the sidebar and stitch it to build an APT image.",
+      message:
+        "Choose an I/Q file in the sidebar and stitch it to build an APT image.",
       sourceLabel: "APT image",
     };
   } else {
@@ -356,16 +452,12 @@ export const AptNode: React.FC<AptNodeProps> = ({ id, data }) => {
         sourceLabel: selectedFiles[0]?.name ?? "file",
       };
     }
-    if (
-      activeFileChannel &&
-      decodeState.key === activeFileChannel.key &&
-      decodeState.phase === "loading"
-    ) {
+    if (isConverting && activeFileChannel) {
       placeholder = {
         kind: "loading",
         paneLabel: "APT image",
         title: "Converting I/Q to image",
-        message: `${decodeState.progress}% · ${activeFileChannel.fileName}`,
+        message: activeFileChannel.fileName,
         sourceLabel: "APT decoder",
       };
     }
@@ -385,7 +477,8 @@ export const AptNode: React.FC<AptNodeProps> = ({ id, data }) => {
     if (
       activeFileChannel &&
       !image &&
-      (decodeState.key !== activeFileChannel.key || decodeState.phase === "idle")
+      (decodeState.key !== activeFileChannel.key ||
+        decodeState.phase === "idle")
     ) {
       placeholder = {
         kind: "loading",
@@ -411,17 +504,63 @@ export const AptNode: React.FC<AptNodeProps> = ({ id, data }) => {
             aria-label={`APT image from ${activeFileChannel?.fileName ?? "selected file"}`}
           />
         ) : null}
-        {placeholder ? <CanvasPlaceholder state={placeholder} tone="gray" /> : null}
+        {placeholder ? (
+          <CanvasPlaceholder state={placeholder} tone="gray" />
+        ) : null}
+        {isConverting ? (
+          <ConversionProgress>
+            <ConversionProgressTrack
+              role="progressbar"
+              aria-label="APT image conversion"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={conversionProgress}
+            >
+              <ConversionProgressFill $progress={conversionProgress} />
+            </ConversionProgressTrack>
+            <ConversionProgressPercent aria-hidden="true">
+              {conversionProgress}%
+            </ConversionProgressPercent>
+          </ConversionProgress>
+        ) : null}
       </ImageViewport>
       {activeFileChannel && image ? (
-        <StatsStrip aria-label="APT image statistics">
-          <span>{activeFileChannel.fileName}</span>
-          <span>{formatSampleRate(sampleRateHz)}</span>
-          <span>{encodingLabel}</span>
-          <span>{formatDuration(durationSeconds)}</span>
-          <span>{image.height} lines</span>
-          <span>{image.synchronized ? "Sync found" : "Sync not found"}</span>
-        </StatsStrip>
+        <MetadataGrid role="group" aria-label="APT image metadata">
+          <MetadataItem>
+            <MetadataLabel>File Name</MetadataLabel>
+            <MetadataValue title={activeFileChannel.fileName}>
+              {activeFileChannel.fileName}
+            </MetadataValue>
+          </MetadataItem>
+          <MetadataItem>
+            <MetadataLabel>Center Frequency</MetadataLabel>
+            <MetadataValue>
+              {formatAptFrequency(centerFrequencyHz)}
+            </MetadataValue>
+          </MetadataItem>
+          <MetadataItem>
+            <MetadataLabel>Sample rate</MetadataLabel>
+            <MetadataValue>{formatSampleRate(sampleRateHz)}</MetadataValue>
+          </MetadataItem>
+          <MetadataItem>
+            <MetadataLabel>Resolution</MetadataLabel>
+            <MetadataValue>{`${image.width} × ${image.height} px`}</MetadataValue>
+          </MetadataItem>
+          <MetadataItem>
+            <MetadataLabel>Duration</MetadataLabel>
+            <MetadataValue>{formatDuration(durationSeconds)}</MetadataValue>
+          </MetadataItem>
+          <MetadataItem>
+            <MetadataLabel>I/Q encoding</MetadataLabel>
+            <MetadataValue>{encodingLabel}</MetadataValue>
+          </MetadataItem>
+          <MetadataItem>
+            <MetadataLabel>Line sync</MetadataLabel>
+            <MetadataValue>
+              {image.synchronized ? "Found" : "Not found"}
+            </MetadataValue>
+          </MetadataItem>
+        </MetadataGrid>
       ) : null}
     </NodeShell>
   );

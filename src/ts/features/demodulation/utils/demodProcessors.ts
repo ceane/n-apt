@@ -4,7 +4,11 @@ import {
   type LowPassState,
   type ShiftState,
 } from "./demodulation";
-import { getIqComponentStorageBytes, type IqSampleEncoding } from "@n-apt/math/iqSamples";
+import {
+  getIqComponentStorageBytes,
+  readNormalizedIqComponent,
+  type IqSampleEncoding,
+} from "@n-apt/math/iqSamples";
 
 /** Peak deviation of an FM broadcast carrier, used as the full-scale audio reference. */
 const FM_BROADCAST_PEAK_DEVIATION_HZ = 75_000;
@@ -93,20 +97,28 @@ function createStreamingResampler(): StreamingResampler {
       }
 
       const ratio = fromRate / toRate;
-      // Index -1 is the retained last sample of the previous chunk, so a
-      // carried-over negative position still interpolates across real data.
-      const sampleAt = (index: number) => {
-        if (index < 0) return hasPreviousTail ? previousTail : audio[0];
-        return audio[index];
-      };
-
-      const output: number[] = [];
+      const outputCapacity =
+        Math.ceil(Math.max(0, audio.length - 1 - sourcePosition) / ratio) + 2;
+      const output = new Float32Array(outputCapacity);
+      let outputLength = 0;
       while (sourcePosition < audio.length - 1) {
         const index = Math.floor(sourcePosition);
         const fraction = sourcePosition - index;
-        output.push(
-          sampleAt(index) * (1 - fraction) + sampleAt(index + 1) * fraction,
-        );
+        const current =
+          index < 0
+            ? hasPreviousTail
+              ? previousTail
+              : audio[0]
+            : audio[index];
+        const nextIndex = index + 1;
+        const next =
+          nextIndex < 0
+            ? hasPreviousTail
+              ? previousTail
+              : audio[0]
+            : audio[nextIndex];
+        output[outputLength] = current * (1 - fraction) + next * fraction;
+        outputLength += 1;
         sourcePosition += ratio;
       }
 
@@ -116,7 +128,7 @@ function createStreamingResampler(): StreamingResampler {
       sourcePosition -= audio.length;
       previousTail = audio[audio.length - 1];
       hasPreviousTail = true;
-      return new Float32Array(output);
+      return output.subarray(0, outputLength);
     },
   };
 }
@@ -150,7 +162,9 @@ function fmProcessor(options: DemodProcessorOptions): DemodProcessor {
   return {
     reset,
     process(iqData, inputRate, frameCenterFrequencyHz, encoding) {
-      const samples = Math.floor(iqData.length / (2 * getIqComponentStorageBytes(encoding)));
+      const samples = Math.floor(
+        iqData.length / (2 * getIqComponentStorageBytes(encoding)),
+      );
       if (!samples) return new Float32Array();
       const offsetHz =
         options.centerFrequency === undefined || options.centerFrequency === 0
@@ -197,10 +211,7 @@ function fmProcessor(options: DemodProcessorOptions): DemodProcessor {
         lp2 += alpha * (lp1 - lp2);
         output[i] = lp2;
         deemphasis = (1 - deAlpha) * output[i] + deAlpha * deemphasis;
-        output[i] = Math.max(
-          -1,
-          Math.min(1, deemphasis * fullScalePerRadian),
-        );
+        output[i] = Math.max(-1, Math.min(1, deemphasis * fullScalePerRadian));
       }
       return resampler.process(output, inputRate, options.targetSampleRate);
     },
@@ -212,7 +223,9 @@ function fmProcessor(options: DemodProcessorOptions): DemodProcessor {
  * remove DC, light audio LPF, clamp. No WFM de-emphasis or 75 kHz broadcast
  * full-scale normalization — intended for N-APT valley listening experiments.
  */
-function fmDiscriminatorProcessor(options: DemodProcessorOptions): DemodProcessor {
+function fmDiscriminatorProcessor(
+  options: DemodProcessorOptions,
+): DemodProcessor {
   const shiftState: ShiftState = { phase: 0 };
   const filterState: LowPassState = { prevI: 0, prevQ: 0 };
   const resampler = createStreamingResampler();
@@ -237,7 +250,9 @@ function fmDiscriminatorProcessor(options: DemodProcessorOptions): DemodProcesso
   return {
     reset,
     process(iqData, inputRate, frameCenterFrequencyHz, encoding) {
-      const samples = Math.floor(iqData.length / (2 * getIqComponentStorageBytes(encoding)));
+      const samples = Math.floor(
+        iqData.length / (2 * getIqComponentStorageBytes(encoding)),
+      );
       if (!samples) return new Float32Array();
       const offsetHz =
         options.centerFrequency === undefined || options.centerFrequency === 0
@@ -306,7 +321,9 @@ function amProcessor(options: DemodProcessorOptions): DemodProcessor {
   return {
     reset,
     process(iqData, inputRate, frameCenterFrequencyHz, encoding) {
-      const samples = Math.floor(iqData.length / (2 * getIqComponentStorageBytes(encoding)));
+      const samples = Math.floor(
+        iqData.length / (2 * getIqComponentStorageBytes(encoding)),
+      );
       if (!samples || !Number.isFinite(inputRate) || inputRate <= 0) {
         return new Float32Array();
       }
@@ -331,9 +348,7 @@ function amProcessor(options: DemodProcessorOptions): DemodProcessor {
       const audio = new Float32Array(samples);
       const audioCutoffHz = Math.min(12_000, options.targetSampleRate / 2.2);
       const alpha =
-        1 /
-        inputRate /
-        (1 / (2 * Math.PI * audioCutoffHz) + 1 / inputRate);
+        1 / inputRate / (1 / (2 * Math.PI * audioCutoffHz) + 1 / inputRate);
 
       for (let i = 0; i < samples; i++) {
         const inPhase = filtered[i * 2];
@@ -390,7 +405,9 @@ function imageProcessor(options: DemodProcessorOptions): DemodProcessor {
   return {
     reset,
     process(iqData, inputRate, frameCenterFrequencyHz, encoding) {
-      const samples = Math.floor(iqData.length / (2 * getIqComponentStorageBytes(encoding)));
+      const samples = Math.floor(
+        iqData.length / (2 * getIqComponentStorageBytes(encoding)),
+      );
       if (!samples || !Number.isFinite(inputRate) || inputRate <= 0) {
         return new Float32Array();
       }
@@ -404,19 +421,121 @@ function imageProcessor(options: DemodProcessorOptions): DemodProcessor {
 
       const selectedFrequencyHz =
         options.centerFrequency === undefined || options.centerFrequency === 0
-          ? frameCenterFrequencyHz ?? options.centerFrequency ?? 0
+          ? (frameCenterFrequencyHz ?? options.centerFrequency ?? 0)
           : options.centerFrequency;
       const frameCenterHz = frameCenterFrequencyHz ?? selectedFrequencyHz;
-      const shifted = shiftIqToBaseband(
-        iqData,
-        inputRate,
-        selectedFrequencyHz - frameCenterHz,
-        shiftState,
-        encoding,
-      );
+      const frequencyOffsetHz = selectedFrequencyHz - frameCenterHz;
       const rfBandwidthHz = Math.max(
         2_000,
         Math.min(inputRate * 0.9, options.bandwidth ?? 200_000),
+      );
+
+      if (frequencyOffsetHz === 0 && shiftState.phase === 0) {
+        const dt = 1 / inputRate;
+        const rfCutoffHz = rfBandwidthHz / 2;
+        const rfRc = 1 / (2 * Math.PI * rfCutoffHz);
+        const rfAlpha = dt / (rfRc + dt);
+        const subcarrierCutoffHz = 9_000 / 2;
+        const subcarrierRc = 1 / (2 * Math.PI * subcarrierCutoffHz);
+        const subcarrierAlpha = dt / (subcarrierRc + dt);
+        const componentBytes = getIqComponentStorageBytes(encoding);
+        const bitsPerElement = encoding?.bits_per_element ?? 8;
+        const isSigned = encoding?.signed ?? false;
+        const signed16LittleEndian =
+          componentBytes === 2 &&
+          bitsPerElement === 16 &&
+          isSigned &&
+          encoding?.byte_order !== "big";
+        const unsigned8Bit =
+          componentBytes === 1 && bitsPerElement === 8 && !isSigned;
+        const signed8Bit =
+          componentBytes === 1 && bitsPerElement === 8 && isSigned;
+        const envelope = new Float32Array(samples);
+        let oscillatorCos = Math.cos(subcarrierPhase);
+        let oscillatorSin = Math.sin(subcarrierPhase);
+
+        for (let i = 0; i < samples; i++) {
+          const byteOffset = i * 2 * componentBytes;
+          let inputI: number;
+          let inputQ: number;
+          if (signed16LittleEndian) {
+            const rawI = iqData[byteOffset] | (iqData[byteOffset + 1] << 8);
+            const rawQ = iqData[byteOffset + 2] | (iqData[byteOffset + 3] << 8);
+            inputI = (rawI >= 0x8000 ? rawI - 0x10000 : rawI) / 32_768;
+            inputQ = (rawQ >= 0x8000 ? rawQ - 0x10000 : rawQ) / 32_768;
+          } else if (unsigned8Bit) {
+            inputI = (iqData[byteOffset] - 128) / 128;
+            inputQ = (iqData[byteOffset + 1] - 128) / 128;
+          } else if (signed8Bit) {
+            const rawI = iqData[byteOffset];
+            const rawQ = iqData[byteOffset + 1];
+            inputI = (rawI >= 128 ? rawI - 256 : rawI) / 128;
+            inputQ = (rawQ >= 128 ? rawQ - 256 : rawQ) / 128;
+          } else {
+            inputI = readNormalizedIqComponent(iqData, i * 2, encoding);
+            inputQ = readNormalizedIqComponent(iqData, i * 2 + 1, encoding);
+          }
+
+          const filteredStateI =
+            rfFilterState.prevI +
+            rfAlpha * (Math.fround(inputI) - rfFilterState.prevI);
+          const filteredStateQ =
+            rfFilterState.prevQ +
+            rfAlpha * (Math.fround(inputQ) - rfFilterState.prevQ);
+          rfFilterState.prevI = filteredStateI;
+          rfFilterState.prevQ = filteredStateQ;
+          const currentI = Math.fround(filteredStateI);
+          const currentQ = Math.fround(filteredStateQ);
+          let phaseDelta = 0;
+          if (hasPreviousIq) {
+            phaseDelta = Math.atan2(
+              currentQ * previousI - currentI * previousQ,
+              currentI * previousI + currentQ * previousQ,
+            );
+          }
+          previousI = currentI;
+          previousQ = currentQ;
+          hasPreviousIq = true;
+
+          const deviation = (phaseDelta * inputRate) / (2 * Math.PI * 17_000);
+          const mixedI = Math.fround(2 * deviation * oscillatorCos);
+          const mixedQ = Math.fround(-2 * deviation * oscillatorSin);
+          subcarrierFilterState.prevI +=
+            subcarrierAlpha * (mixedI - subcarrierFilterState.prevI);
+          subcarrierFilterState.prevQ +=
+            subcarrierAlpha * (mixedQ - subcarrierFilterState.prevQ);
+          envelope[i] = Math.hypot(
+            Math.fround(subcarrierFilterState.prevI),
+            Math.fround(subcarrierFilterState.prevQ),
+          );
+
+          const nextCos =
+            oscillatorCos * subcarrierStepCos -
+            oscillatorSin * subcarrierStepSin;
+          const nextSin =
+            oscillatorSin * subcarrierStepCos +
+            oscillatorCos * subcarrierStepSin;
+          oscillatorCos = nextCos;
+          oscillatorSin = nextSin;
+          if ((i & 4095) === 4095) {
+            const magnitude = Math.hypot(oscillatorCos, oscillatorSin) || 1;
+            oscillatorCos /= magnitude;
+            oscillatorSin /= magnitude;
+          }
+        }
+
+        subcarrierPhase =
+          (subcarrierPhase + (samples * 2 * Math.PI * 2_400) / inputRate) %
+          (2 * Math.PI);
+        return resampler.process(envelope, inputRate, options.targetSampleRate);
+      }
+
+      const shifted = shiftIqToBaseband(
+        iqData,
+        inputRate,
+        frequencyOffsetHz,
+        shiftState,
+        encoding,
       );
       const filtered = applyComplexLowPass(
         shifted,
@@ -449,11 +568,9 @@ function imageProcessor(options: DemodProcessorOptions): DemodProcessor {
         subcarrierIq[i * 2 + 1] = -2 * deviation * oscillatorSin;
 
         const nextCos =
-          oscillatorCos * subcarrierStepCos -
-          oscillatorSin * subcarrierStepSin;
+          oscillatorCos * subcarrierStepCos - oscillatorSin * subcarrierStepSin;
         const nextSin =
-          oscillatorSin * subcarrierStepCos +
-          oscillatorCos * subcarrierStepSin;
+          oscillatorSin * subcarrierStepCos + oscillatorCos * subcarrierStepSin;
         oscillatorCos = nextCos;
         oscillatorSin = nextSin;
         if ((i & 4095) === 4095) {

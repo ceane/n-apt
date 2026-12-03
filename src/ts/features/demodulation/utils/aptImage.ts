@@ -11,6 +11,7 @@ export const APT_IMAGE_WIDTH = APT_CHANNEL_WIDTH * 2;
 const APT_SYNC_WORDS = 28;
 const APT_SYNC_SEARCH_LINES = 32;
 const APT_IQ_CHUNK_SAMPLES = 32_768;
+const APT_YIELD_EVERY_CHUNKS = 8;
 
 export interface AptImageResult {
   width: number;
@@ -93,7 +94,8 @@ export async function decodeAptImage(
   const complexSampleCount = Math.floor(
     iqData.byteLength / bytesPerComplexSample,
   );
-  if (complexSampleCount < 2) throw new Error("The selected file has no I/Q samples.");
+  if (complexSampleCount < 2)
+    throw new Error("The selected file has no I/Q samples.");
   if (!Number.isFinite(sampleRateHz) || sampleRateHz <= 0) {
     throw new Error("The selected file has no usable sample-rate metadata.");
   }
@@ -105,13 +107,15 @@ export async function decodeAptImage(
   });
   const decodedChunks: Float32Array[] = [];
   let decodedLength = 0;
+  let processedChunks = 0;
 
   for (
     let sampleOffset = 0;
     sampleOffset < complexSampleCount;
     sampleOffset += APT_IQ_CHUNK_SAMPLES
   ) {
-    if (options.signal?.aborted) throw new DOMException("Cancelled", "AbortError");
+    if (options.signal?.aborted)
+      throw new DOMException("Cancelled", "AbortError");
     const count = Math.min(
       APT_IQ_CHUNK_SAMPLES,
       complexSampleCount - sampleOffset,
@@ -127,7 +131,10 @@ export async function decodeAptImage(
     decodedChunks.push(decoded);
     decodedLength += decoded.length;
     options.onProgress?.((sampleOffset + count) / complexSampleCount);
-    await yieldToBrowser();
+    processedChunks += 1;
+    if (processedChunks % APT_YIELD_EVERY_CHUNKS === 0) {
+      await yieldToBrowser();
+    }
   }
 
   const samples = new Float32Array(decodedLength);
@@ -142,7 +149,9 @@ export async function decodeAptImage(
     (samples.length - lineStart.offset) / APT_SAMPLES_PER_LINE,
   );
   if (lineCount < 1) {
-    throw new Error("The file is too short to contain a complete APT image line.");
+    throw new Error(
+      "The file is too short to contain a complete APT image line.",
+    );
   }
 
   let minimum = Infinity;
@@ -163,19 +172,20 @@ export async function decodeAptImage(
   for (let line = 0; line < lineCount; line += 1) {
     const start = lineStart.offset + line * APT_SAMPLES_PER_LINE;
     for (let pixel = 0; pixel < APT_CHANNEL_WIDTH; pixel += 1) {
-      const values = [samples[start + 86 + pixel], samples[start + 1_126 + pixel]];
-      for (let channel = 0; channel < 2; channel += 1) {
-        const brightness = Math.max(
-          0,
-          Math.min(255, Math.round(((values[channel] - minimum) / range) * 255)),
-        );
-        const x = channel * APT_CHANNEL_WIDTH + pixel;
-        const pixelOffset = (line * width + x) * 4;
-        pixels[pixelOffset] = brightness;
-        pixels[pixelOffset + 1] = brightness;
-        pixels[pixelOffset + 2] = brightness;
-        pixels[pixelOffset + 3] = 255;
-      }
+      const channelA = samples[start + 86 + pixel];
+      const channelB = samples[start + 1_126 + pixel];
+      const channelAPixel = (line * width + pixel) * 4;
+      const channelBPixel = channelAPixel + APT_CHANNEL_WIDTH * 4;
+      const brightnessA = Math.round(((channelA - minimum) / range) * 255);
+      const brightnessB = Math.round(((channelB - minimum) / range) * 255);
+      pixels[channelAPixel] = brightnessA;
+      pixels[channelAPixel + 1] = brightnessA;
+      pixels[channelAPixel + 2] = brightnessA;
+      pixels[channelAPixel + 3] = 255;
+      pixels[channelBPixel] = brightnessB;
+      pixels[channelBPixel + 1] = brightnessB;
+      pixels[channelBPixel + 2] = brightnessB;
+      pixels[channelBPixel + 3] = 255;
     }
   }
 

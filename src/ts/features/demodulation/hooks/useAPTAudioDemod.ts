@@ -1,6 +1,5 @@
 import { useCallback, useRef, useState, useEffect, useMemo } from "react";
 import { createDemodProcessor } from "@n-apt/demodulation/utils/demodProcessors";
-import type { IqSampleEncoding } from "@n-apt/math/iqSamples";
 import {
   getIqComponentStorageBytes,
   type IqSampleEncoding,
