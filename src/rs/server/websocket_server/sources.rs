@@ -52,6 +52,18 @@ pub fn build_device_profile(device_type: &str) -> DeviceProfile {
   }
 }
 
+/// Build a profile with the actual encoding contract reported by the open
+/// backend. The catalog-only helper above remains useful for inactive source
+/// placeholders, where no live device instance is available.
+pub fn build_device_profile_with_iq_format(
+  device_type: &str,
+  iq_format: IqFormat,
+) -> DeviceProfile {
+  let mut profile = build_device_profile(device_type);
+  profile.iq_format = Some(iq_format);
+  profile
+}
+
 fn sanitize_source_component(value: &str) -> String {
   let mut sanitized = String::with_capacity(value.len());
   for ch in value.chars() {
@@ -518,7 +530,11 @@ fn build_source_payload(
   paused: bool,
   is_active_source: bool,
 ) -> serde_json::Value {
-  let device_profile = build_device_profile(kind);
+  let device_profile = if is_active_source {
+    shared.device_profile.lock().unwrap().clone()
+  } else {
+    build_device_profile(kind)
+  };
   let tx_underrun_guard = if is_active_source
     && matches!(kind, "hackrf_one" | "hackrf")
   {

@@ -1941,6 +1941,20 @@ fn reference_track_filename_segment(labels: Option<&[String]>) -> Option<String>
 
 /// Save capture IQ data to a file (.wav with metadata, or encrypted .napt).
 /// Supports multiple channels.
+fn capture_iq_sample_encoding(
+  result: &crate::sdr::processor::CaptureResult,
+) -> crate::server::types::IqSampleEncoding {
+  result.channels.first().map(|channel| channel.sample_encoding.clone())
+    .or_else(|| result
+    .device_profile
+    .as_ref()
+    .and_then(|profile| profile.get("iq_format"))
+    .and_then(|format| format.get("sample_encoding"))
+    .cloned()
+    .and_then(|value| serde_json::from_value(value).ok()))
+    .unwrap_or_default()
+}
+
 pub fn save_capture_file_multi(
   result: &crate::sdr::processor::CaptureResult,
   encryption_key: &[u8; 32],
@@ -2047,6 +2061,22 @@ pub fn save_capture_file_multi(
       "firmware_version": serde_json::Value::Null,
     },
   });
+  let sample_encoding = capture_iq_sample_encoding(result);
+  meta_obj["sample_encoding"] =
+    serde_json::to_value(&sample_encoding).map_err(|error| error.to_string())?;
+  meta_obj["data_format"] = if sample_encoding.bits_per_element == 8
+    && sample_encoding.storage_bits_per_element == 8
+    && !sample_encoding.signed
+  {
+    serde_json::json!("iq_u8")
+  } else {
+    serde_json::json!(format!(
+      "iq_integer_{}_{}_{}",
+      if sample_encoding.signed { "signed" } else { "unsigned" },
+      sample_encoding.bits_per_element,
+      sample_encoding.storage_bits_per_element,
+    ))
+  };
   if result.fido_vault {
     meta_obj["encryption"] = serde_json::json!("AES-256-GCM-FIDO-VAULT-V1");
     let wrappers = result.vault_key_recovery.as_ref().ok_or_else(|| {
@@ -2133,6 +2163,16 @@ pub fn save_capture_file_multi(
     }
     let metadata = crate::server::iq_format::IqMetadata {
       fields,
+      sample_encoding: crate::server::iq_format::SampleEncoding {
+        element_type: sample_encoding.element_type.clone(),
+        bits_per_element: sample_encoding.bits_per_element,
+        storage_bits_per_element:
+          Some(sample_encoding.storage_bits_per_element),
+        signed: sample_encoding.signed,
+        byte_order: sample_encoding.byte_order.clone(),
+        bit_alignment: Some(sample_encoding.bit_alignment.clone()),
+        normalization: sample_encoding.normalization.clone(),
+      },
       ..Default::default()
     };
     let iq_file = crate::server::iq_format::IqFile {
@@ -2367,7 +2407,8 @@ pub fn save_capture_file_multi(
 
     // ... (RIFF header calculation remains same)
     let channels_count: u16 = 2; // I and Q as stereo channels
-    let bits_per_sample: u16 = 8;
+    let bits_per_sample: u16 =
+      u16::from(sample_encoding.storage_bits_per_element);
     let sample_rate = result.channels[0].sample_rate_hz as u32;
     let byte_rate: u32 =
       sample_rate * channels_count as u32 * (bits_per_sample as u32 / 8);
@@ -2519,6 +2560,7 @@ mod save_tests {
         requested_min_freq_hz: None,
         requested_max_freq_hz: None,
         iq_data: vec![1u8; 200], // Different data to ensure unique checksum
+        sample_encoding: Default::default(),
         spectrum_data: vec![0f32; 10],
         bins_per_frame: 10,
         label: None,
@@ -2606,6 +2648,7 @@ mod save_tests {
         requested_min_freq_hz: None,
         requested_max_freq_hz: None,
         iq_data: vec![2u8; 150], // Different data for encrypted test
+        sample_encoding: Default::default(),
         spectrum_data: vec![0f32; 10],
         bins_per_frame: 10,
         label: None,
@@ -2690,6 +2733,7 @@ mod save_tests {
         requested_min_freq_hz: None,
         requested_max_freq_hz: None,
         iq_data: vec![1u8; 100], // Different data
+        sample_encoding: Default::default(),
         spectrum_data: vec![0f32; 10],
         bins_per_frame: 10,
         label: None,
@@ -2737,6 +2781,7 @@ mod save_tests {
         requested_min_freq_hz: None,
         requested_max_freq_hz: None,
         iq_data: vec![2u8; 100], // Different data
+        sample_encoding: Default::default(),
         spectrum_data: vec![0f32; 10],
         bins_per_frame: 10,
         label: None,
@@ -2802,6 +2847,7 @@ mod save_tests {
         requested_min_freq_hz: None,
         requested_max_freq_hz: None,
         iq_data: vec![0u8; 100],
+        sample_encoding: Default::default(),
         spectrum_data: vec![0f32; 10],
         bins_per_frame: 10,
         label: None,
@@ -2895,6 +2941,7 @@ mod save_tests {
           requested_min_freq_hz: None,
           requested_max_freq_hz: None,
           iq_data: vec![0u8; 100],
+          sample_encoding: Default::default(),
           spectrum_data: vec![0f32; 10],
           bins_per_frame: 10,
           label: None,
@@ -2905,6 +2952,7 @@ mod save_tests {
           requested_min_freq_hz: None,
           requested_max_freq_hz: None,
           iq_data: vec![1u8; 100],
+          sample_encoding: Default::default(),
           spectrum_data: vec![1f32; 10],
           bins_per_frame: 10,
           label: None,
@@ -3036,6 +3084,7 @@ mod dynamic_header_tests {
         requested_min_freq_hz: None,
         requested_max_freq_hz: None,
         iq_data: vec![0u8; 64],
+        sample_encoding: Default::default(),
         spectrum_data: Vec::new(),
         bins_per_frame: 10,
         label: Some(format!(

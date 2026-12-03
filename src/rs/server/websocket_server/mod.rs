@@ -55,6 +55,7 @@ pub use complex_baseband::{
 pub use source_lifecycle::SourceLifecyclePhase;
 pub use sources::{
   active_source_id, apply_stream_keys, build_device_profile,
+  build_device_profile_with_iq_format,
   build_signals_defaults_snapshot, build_source_info_snapshot,
   open_device_for_source_id, resolve_source_selection,
   resolve_stream_key_source_id,
@@ -108,7 +109,10 @@ pub(crate) fn fallback_to_mock_after_recovery_failure(
   shared_state.update_device_status(
     false,
     processor.get_device_info(),
-    build_device_profile(processor.device_type()),
+    build_device_profile_with_iq_format(
+      processor.device_type(),
+      processor.iq_format(),
+    ),
   );
   shared_state.set_active_source_pause_state("mock-apt", false);
   shared_state.clear_pending_source_switch(&failed_source_id);
@@ -1146,7 +1150,10 @@ impl WebSocketServer {
     shared.update_device_status(
       !processor.is_mock(),
       processor.get_device_info(),
-      build_device_profile(processor.device_type()),
+      build_device_profile_with_iq_format(
+        processor.device_type(),
+        processor.iq_format(),
+      ),
     );
     shared.set_tx_underrun_guard_status(
       processor.tx_underrun_guard_status(),
@@ -1681,6 +1688,8 @@ impl WebSocketServer {
           power_scale,
           sample_rate,
           raw_iq,
+          demod_iq_data,
+          iq_sample_encoding,
           spectrum_iq_data,
           spectrum_ppm_correction,
           target_fps: fps,
@@ -1720,15 +1729,21 @@ impl WebSocketServer {
               || current_state == "stale"
             {
               info!("First successful frame after recovery — confirming connected state");
+              let (device_profile, device_backend_error) = {
+                let processor = sdr_processor.lock().await;
+                (
+                  build_device_profile_with_iq_format(
+                    processor.device_type(),
+                    processor.iq_format(),
+                  ),
+                  processor.get_error(),
+                )
+              };
               shared_state.update_device_status(
                 true,
                 device_type_str.clone(),
-                build_device_profile(device_type_str.as_str()),
+                device_profile,
               );
-              let device_backend_error = {
-                let processor = sdr_processor.lock().await;
-                processor.get_error()
-              };
               shared_state.set_device_backend_error(device_backend_error);
               broadcast_device_status(&shared_state, &_broadcast_tx);
             } else if !had_successful_read {
@@ -1778,6 +1793,8 @@ impl WebSocketServer {
             sample_rate: Some(sample_rate),
             power_scale: Some(power_scale),
             iq_data: raw_iq,
+            demod_iq_data: demod_iq_data.clone().unwrap_or_default(),
+            iq_sample_encoding: iq_sample_encoding.clone(),
             // Untagged Mock Tx standby frames land in the RX presentation slot
             // while the UI reads TX mode — leaving a black STANDBY canvas.
             is_tx_monitor: false,
@@ -1791,7 +1808,7 @@ impl WebSocketServer {
           // preview with a different window.
           let stream_published = !is_mock_tx_standby_preview
             && stream_manager
-              .publish_iq_frame_with_spectrum_correction(
+              .publish_iq_frame_with_sample_encoding(
                 &StreamKey::new(frame_source_id.clone(), StreamMode::Rx),
                 timestamp,
                 Some(center_frequency as u64),
@@ -1799,6 +1816,8 @@ impl WebSocketServer {
                 Arc::new(spectrum_message.iq_data.clone()),
                 spectrum_iq_data.map(Arc::new),
                 spectrum_ppm_correction,
+                demod_iq_data.map(Arc::new),
+                iq_sample_encoding,
                 false,
               )
               .is_ok();

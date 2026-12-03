@@ -829,6 +829,14 @@ export function buildSnapshotStatsLines(metadata: SnapshotMetadata): string[] {
       precisionKHz: 2,
       trimTrailingZeros: true,
     });
+  if (metadata.custom_stats_only) {
+    return [
+      `${formatSnapshotRangeFrequency(range.min)} – ${formatSnapshotRangeFrequency(range.max)}`,
+      timestampLabel,
+      `Source: ${deviceName || "Unknown"}`,
+      ...(metadata.custom_stats_lines ?? []),
+    ];
+  }
   const isMockDevice =
     metadata.device_profile?.kind?.toLowerCase().includes("mock") === true ||
     /\bmock\b/i.test(deviceName ?? "");
@@ -2634,11 +2642,15 @@ function buildFastCustomCanvas(
 
   const stats = renderReusableStatsRow(
     buildSnapshotStatsLines({
+      ...options.metadata,
       frequency_range: [snapshot.frequencyRange.min, snapshot.frequencyRange.max],
-      timestamp_label: fmtTimestamp(),
-      source_device: options.sourceName,
-      fft_size: options.fftSize ?? snapshot.fftSize,
-      spectrogram_type: options.spectrogramType,
+      timestamp_label: options.metadata?.timestamp_label ?? fmtTimestamp(),
+      source_device:
+        options.metadata?.source_device ?? options.sourceName,
+      fft_size:
+        options.metadata?.fft_size ?? options.fftSize ?? snapshot.fftSize,
+      spectrogram_type:
+        options.metadata?.spectrogram_type ?? options.spectrogramType,
     }),
     canvas.width,
     theme,

@@ -1657,6 +1657,7 @@ impl MockAptDevice {
           self.frame_log_counter = self.frame_log_counter.wrapping_add(1);
           return Ok(RawSamples {
             data,
+            sample_encoding: Default::default(),
             sample_rate: self.sample_rate,
             spectrum_iq_data: None,
             spectrum_ppm_correction: None,
@@ -1723,6 +1724,7 @@ impl MockAptDevice {
     self.frame_log_counter = self.frame_log_counter.wrapping_add(1);
     Ok(RawSamples {
       data,
+      sample_encoding: Default::default(),
       sample_rate: self.sample_rate,
       spectrum_iq_data: None,
       spectrum_ppm_correction: None,
@@ -1788,6 +1790,7 @@ impl MockAptDevice {
     self.frame_log_counter = self.frame_log_counter.wrapping_add(1);
     Ok(RawSamples {
       data,
+      sample_encoding: Default::default(),
       sample_rate: self.sample_rate,
       spectrum_iq_data: None,
       spectrum_ppm_correction: None,

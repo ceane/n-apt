@@ -1,11 +1,15 @@
-import type { IqFrameStatus } from "@n-apt/consts/schemas/websocket";
+import type {
+  IqFrameStatus,
+  IqSampleEncoding,
+} from "@n-apt/consts/schemas/websocket";
 
 const V2_FIXED_HEADER_BYTES = 56;
+const V3_FIXED_HEADER_BYTES = 60;
 const V2_MAGIC = [0x4e, 0x41, 0x50, 0x54] as const;
 
 /** Metadata carried outside the encrypted I/Q sample payload. */
 export type IqFrameEnvelopeMetadata = {
-  protocol_version: 2;
+  protocol_version: 2 | 3;
   source_id: string;
   stream_epoch: number;
   sequence: number;
@@ -17,6 +21,10 @@ export type IqFrameEnvelopeMetadata = {
   frame_status?: IqFrameStatus;
   /** False when this frame carries a held, previously acquired I/Q buffer. */
   is_fresh?: boolean;
+  /** V3 only: encrypted plaintext begins with this many U8 display bytes. */
+  display_payload_bytes?: number;
+  /** V3 only: interpretation for the native-depth demodulation suffix. */
+  iq_sample_encoding?: IqSampleEncoding;
 };
 /** A validated wire envelope whose payload is still encrypted. */
 export type DecodedIqFrameEnvelope = {
@@ -60,35 +68,38 @@ const decodeFrameStatus = (value: number): IqFrameStatus => {
 };
 
 /**
- * Decode and validate the source-scoped v2 envelope. The returned payload is
- * a zero-copy view.
+ * Decode and validate the source-scoped v2/v3 envelope. The returned payload
+ * is a zero-copy view and remains encrypted.
  */
 export const decodeIqFrameEnvelope = (
   buffer: ArrayBuffer,
 ): DecodedIqFrameEnvelope => {
   const bytes = new Uint8Array(buffer);
-  if (bytes.length < V2_FIXED_HEADER_BYTES) {
-    throw new Error("Invalid I/Q frame: shorter than the v2 fixed header");
-  }
+  if (bytes.length < V2_FIXED_HEADER_BYTES) throw new Error("Invalid I/Q frame: truncated header");
   const view = new DataView(buffer);
   if (!isV2Envelope(bytes)) {
     throw new Error("Invalid I/Q frame: unsupported protocol magic");
   }
   const version = view.getUint8(4);
+  const fixedHeaderBytes = version === 2
+    ? V2_FIXED_HEADER_BYTES
+    : version === 3
+      ? V3_FIXED_HEADER_BYTES
+      : 0;
+  if (fixedHeaderBytes === 0 || bytes.length < fixedHeaderBytes) {
+    throw new Error(`Invalid I/Q frame version: ${version}`);
+  }
   const flags = view.getUint8(5);
   const frameStatus = view.getUint8(10);
   const freshnessFlag = view.getUint8(11);
   const headerLength = view.getUint16(6, true);
   const sourceIdLength = view.getUint16(8, true);
-  if (version !== 2) {
-    throw new Error(`Invalid I/Q frame version: ${version}`);
-  }
   if (freshnessFlag > 1) {
     throw new Error(`Invalid I/Q frame freshness: ${freshnessFlag}`);
   }
   if (
-    headerLength < V2_FIXED_HEADER_BYTES ||
-    headerLength !== V2_FIXED_HEADER_BYTES + sourceIdLength ||
+    headerLength < fixedHeaderBytes ||
+    headerLength !== fixedHeaderBytes + sourceIdLength ||
     headerLength >= bytes.length
   ) {
     throw new Error("Invalid I/Q frame header length");
@@ -97,7 +108,7 @@ export const decodeIqFrameEnvelope = (
   let sourceId: string;
   try {
     sourceId = new TextDecoder("utf-8", { fatal: true })
-      .decode(new Uint8Array(buffer, V2_FIXED_HEADER_BYTES, sourceIdLength))
+      .decode(new Uint8Array(buffer, fixedHeaderBytes, sourceIdLength))
       .trim();
   } catch {
     throw new Error("Invalid I/Q frame source ID: invalid UTF-8");
@@ -108,6 +119,37 @@ export const decodeIqFrameEnvelope = (
   const dataType = view.getUint32(48, true);
   const sampleRate = view.getUint32(52, true);
   validateIqMetadata(dataType, sampleRate);
+  let sampleEncoding: IqSampleEncoding | undefined;
+  let displayPayloadBytes: number | undefined;
+  if (version === 3) {
+    const bits = view.getUint8(12);
+    const storageBits = view.getUint8(13);
+    const encodingFlags = view.getUint8(14);
+    if (
+      ![8, 10, 12, 16].includes(bits) ||
+      ![8, 16].includes(storageBits) ||
+      bits > storageBits ||
+      (encodingFlags & ~0b111) !== 0 ||
+      view.getUint8(15) !== 0
+    ) {
+      throw new Error("Invalid I/Q frame encoding metadata");
+    }
+    displayPayloadBytes = view.getUint32(56, true);
+    if (displayPayloadBytes === 0 || displayPayloadBytes % 2 !== 0) {
+      throw new Error("Invalid I/Q frame display payload length");
+    }
+    sampleEncoding = {
+      element_type: "integer",
+      bits_per_element: bits as IqSampleEncoding["bits_per_element"],
+      storage_bits_per_element: storageBits as 8 | 16,
+      signed: (encodingFlags & 1) !== 0,
+      byte_order: (encodingFlags & 2) !== 0 ? "big" : "little",
+      bit_alignment: (encodingFlags & 4) !== 0 ? "left" : "right",
+      normalization: (encodingFlags & 1) !== 0
+        ? "value / midpoint"
+        : "(value - midpoint) / midpoint",
+    };
+  }
   const encryptedPayload = new Uint8Array(buffer, headerLength);
   if (encryptedPayload.length === 0) {
     throw new Error("Invalid I/Q frame: empty encrypted payload");
@@ -115,7 +157,7 @@ export const decodeIqFrameEnvelope = (
 
   return {
     metadata: {
-      protocol_version: 2,
+      protocol_version: version,
       source_id: sourceId,
       stream_epoch: readSafeU64(view, 16, "stream epoch"),
       sequence: readSafeU64(view, 24, "sequence"),
@@ -126,7 +168,46 @@ export const decodeIqFrameEnvelope = (
       flags,
       frame_status: decodeFrameStatus(frameStatus),
       is_fresh: freshnessFlag === 0,
+      ...(displayPayloadBytes !== undefined ? { display_payload_bytes: displayPayloadBytes } : {}),
+      ...(sampleEncoding ? { iq_sample_encoding: sampleEncoding } : {}),
     },
     encryptedPayload,
+  };
+};
+
+export type DecryptedIqFramePayload = {
+  iq_data: Uint8Array;
+  demod_iq_data?: Uint8Array;
+  iq_sample_encoding?: IqSampleEncoding;
+};
+
+/** Split a decrypted v2/v3 source frame into display and demodulation data. */
+export const decodeIqFramePayload = (
+  plaintext: Uint8Array,
+  metadata: IqFrameEnvelopeMetadata,
+): DecryptedIqFramePayload => {
+  if (metadata.protocol_version === 2) return { iq_data: plaintext };
+  const displayLength = metadata.display_payload_bytes;
+  const encoding = metadata.iq_sample_encoding;
+  if (
+    displayLength === undefined ||
+    displayLength > plaintext.byteLength ||
+    !encoding
+  ) {
+    throw new Error("Invalid decrypted v3 I/Q payload");
+  }
+  const demodIqData = plaintext.subarray(displayLength);
+  const componentBytes = (encoding.storage_bits_per_element ?? 8) / 8;
+  if (
+    demodIqData.length === 0 ||
+    demodIqData.length % (2 * componentBytes) !== 0 ||
+    demodIqData.length !== displayLength * componentBytes
+  ) {
+    throw new Error("Invalid high-precision I/Q payload length");
+  }
+  return {
+    iq_data: plaintext.subarray(0, displayLength),
+    demod_iq_data: demodIqData,
+    iq_sample_encoding: encoding,
   };
 };

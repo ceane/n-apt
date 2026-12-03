@@ -105,6 +105,20 @@ pub trait SdrDevice: Send {
   /// Read IQ samples from the device
   fn read_samples(&mut self, fft_size: usize) -> Result<RawSamples>;
 
+  /// Native component encoding used by this backend. A new high precision
+  /// backend should override this and return the matching encoding with each
+  /// `RawSamples` block.
+  fn iq_sample_encoding(
+    &self,
+  ) -> crate::signal_port::fft::types::IqSampleEncoding {
+    crate::signal_port::fft::types::IqSampleEncoding::default()
+  }
+
+  /// ADC precisions this backend can emit without reducing sample depth.
+  fn supported_iq_bits_per_element(&self) -> Vec<u8> {
+    vec![self.iq_sample_encoding().bits_per_element]
+  }
+
   /// Enable retention of a contiguous IQ stream alongside the display path.
   ///
   /// The display path keeps only the freshest frame, which is correct for a

@@ -470,8 +470,10 @@ impl FFTProcessor {
 
     // Calculate phase spectrum if requested
     if include_phase {
-      result.phase_spectrum =
-        Some(self.calculate_phase_spectrum(&samples.data)?);
+      result.phase_spectrum = Some(self.calculate_phase_spectrum(
+        &samples.data,
+        &samples.sample_encoding,
+      )?);
     }
 
     Ok(result)
@@ -481,29 +483,24 @@ impl FFTProcessor {
   ///
   /// # Arguments
   ///
-  /// * `iq_data` - Raw I/Q sample data (u8, offset binary format)
+  /// * `iq_data` - Raw I/Q sample data in the declared component encoding
   ///
   /// # Returns
   ///
   /// Phase spectrum in radians (same length as FFT)
-  fn calculate_phase_spectrum(&self, iq_data: &[u8]) -> Result<Vec<f32>> {
+  fn calculate_phase_spectrum(
+    &self,
+    iq_data: &[u8],
+    sample_encoding: &crate::signal_port::fft::types::IqSampleEncoding,
+  ) -> Result<Vec<f32>> {
     let fft_size = self.config.fft_size;
     let mut phase_spectrum = vec![0.0f32; fft_size];
 
-    // Convert I/Q samples to complex numbers
-    let mut complex_samples: Vec<Complex<f32>> = Vec::with_capacity(fft_size);
-
-    for chunk in iq_data.chunks_exact(2).take(fft_size) {
-      if chunk.len() < 2 {
-        break;
-      }
-
-      // Convert from offset binary u8 to float (-1.0 to 1.0)
-      let i_f = (chunk[0] as f32 - 128.0) / 128.0;
-      let q_f = (chunk[1] as f32 - 128.0) / 128.0;
-
-      complex_samples.push(Complex::new(i_f, q_f));
-    }
+    let mut complex_samples: Vec<Complex<f32>> = sample_encoding
+      .decode_iq(iq_data)?
+      .into_iter()
+      .take(fft_size)
+      .collect();
 
     // Pad with zeros if we don't have enough samples
     while complex_samples.len() < fft_size {
@@ -666,9 +663,33 @@ impl FFTProcessor {
     complex_samples
   }
 
+  pub fn iq_to_complex_with_encoding(
+    &self,
+    iq_data: &[u8],
+    sample_encoding: &crate::signal_port::fft::types::IqSampleEncoding,
+  ) -> Result<Vec<Complex<f32>>> {
+    sample_encoding.decode_iq(iq_data)
+  }
+
   /// Analyze signal quality metrics for correlation strategy selection
   pub fn analyze_signal_quality(&self, iq_data: &[u8]) -> SignalQualityMetrics {
     let complex_samples = self.iq_to_complex(iq_data);
+    self.analyze_signal_quality_from_complex(&complex_samples)
+  }
+
+  pub fn analyze_signal_quality_with_encoding(
+    &self,
+    iq_data: &[u8],
+    sample_encoding: &crate::signal_port::fft::types::IqSampleEncoding,
+  ) -> Result<SignalQualityMetrics> {
+    let complex_samples = self.iq_to_complex_with_encoding(iq_data, sample_encoding)?;
+    Ok(self.analyze_signal_quality_from_complex(&complex_samples))
+  }
+
+  fn analyze_signal_quality_from_complex(
+    &self,
+    complex_samples: &[Complex<f32>],
+  ) -> SignalQualityMetrics {
     let sample_rate = self.config.sample_rate as f32;
 
     // Estimate bandwidth using FFT
@@ -976,6 +997,50 @@ impl FFTProcessor {
     })
   }
 
+  pub fn validate_stitching_with_encoding(
+    &mut self,
+    signal1: &[u8],
+    signal2: &[u8],
+    overlap_samples: usize,
+    sample_encoding: &crate::signal_port::fft::types::IqSampleEncoding,
+  ) -> Result<StitchingValidationResult> {
+    let signal_quality =
+      self.analyze_signal_quality_with_encoding(signal1, sample_encoding)?;
+    let primary_correlation = self.correlate_signals_with_encoding(
+      signal1,
+      signal2,
+      overlap_samples,
+      signal_quality.recommended_method,
+      sample_encoding,
+    )?;
+    let secondary_correlation =
+      if signal_quality.recommended_method != CorrelationMethod::Amplitude {
+        Some(self.correlate_signals_with_encoding(
+          signal1,
+          signal2,
+          overlap_samples,
+          CorrelationMethod::Amplitude,
+          sample_encoding,
+        )?)
+      } else {
+        None
+      };
+    let overall_quality = self.calculate_overall_quality(
+      &primary_correlation,
+      &secondary_correlation,
+      &signal_quality,
+    );
+    let recommendation =
+      self.generate_stitching_recommendation(&primary_correlation, &signal_quality);
+    Ok(StitchingValidationResult {
+      primary_correlation,
+      secondary_correlation,
+      signal_quality,
+      overall_quality,
+      recommendation,
+    })
+  }
+
   /// Correlate two I/Q signals using specified method
   pub fn correlate_signals(
     &mut self,
@@ -987,23 +1052,50 @@ impl FFTProcessor {
     let samples1 = self.iq_to_complex(&signal1[..overlap_samples * 2]);
     let samples2 = self.iq_to_complex(&signal2[..overlap_samples * 2]);
 
+    self.correlate_complex_samples(&samples1, &samples2, method)
+  }
+
+  pub fn correlate_signals_with_encoding(
+    &mut self,
+    signal1: &[u8],
+    signal2: &[u8],
+    overlap_samples: usize,
+    method: CorrelationMethod,
+    sample_encoding: &crate::signal_port::fft::types::IqSampleEncoding,
+  ) -> Result<CorrelationResult> {
+    let mut samples1 = sample_encoding.decode_iq(signal1)?;
+    let mut samples2 = sample_encoding.decode_iq(signal2)?;
+    if samples1.len() < overlap_samples || samples2.len() < overlap_samples {
+      anyhow::bail!("IQ overlap exceeds the available sample window");
+    }
+    samples1.truncate(overlap_samples);
+    samples2.truncate(overlap_samples);
+    self.correlate_complex_samples(&samples1, &samples2, method)
+  }
+
+  fn correlate_complex_samples(
+    &mut self,
+    samples1: &[Complex<f32>],
+    samples2: &[Complex<f32>],
+    method: CorrelationMethod,
+  ) -> Result<CorrelationResult> {
     match method {
       CorrelationMethod::Complex => {
         // Prefer FFT-based correlation if signal size matches FFT size
         self.ensure_fft_plans();
         let fft_len = self.fft.as_ref().map_or(0, |f| f.len());
         if samples1.len() == fft_len && samples2.len() == fft_len {
-          self.fft_correlation(&samples1, &samples2)
+          self.fft_correlation(samples1, samples2)
         } else {
-          self.complex_correlation(&samples1, &samples2)
+          self.complex_correlation(samples1, samples2)
         }
       }
       CorrelationMethod::Amplitude => {
-        self.amplitude_correlation(&samples1, &samples2)
+        self.amplitude_correlation(samples1, samples2)
       }
-      CorrelationMethod::Phase => self.phase_correlation(&samples1, &samples2),
+      CorrelationMethod::Phase => self.phase_correlation(samples1, samples2),
       CorrelationMethod::PhaseDifference => {
-        self.phase_difference_correlation(&samples1, &samples2)
+        self.phase_difference_correlation(samples1, samples2)
       }
     }
   }

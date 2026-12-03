@@ -86,23 +86,47 @@ impl SIMDProcessor for NativeProcessor {
     if output.len() < self.fft_size {
       return Err(anyhow::anyhow!("Output buffer too small"));
     }
-    if samples.data.len() < self.fft_size * 2 {
-      return Err(anyhow::anyhow!("Input buffer too small"));
-    }
-
     let phase_step = 2.0
       * std::f32::consts::PI
       * (self.center_frequency as f32 * self.ppm / 1_000_000.0)
       / self.sample_rate as f32;
 
-    crate::simd::arm_optimized_common::ARMOptimizedSIMD::convert_to_complex_arm_optimized(
-      &samples.data,
-      &mut self.re_buf,
-      &mut self.im_buf,
-      self.gain,
-      phase_step,
-      self.fft_size,
-    );
+    if samples.sample_encoding
+      == crate::signal_port::fft::types::IqSampleEncoding::default()
+    {
+      if samples.data.len() < self.fft_size * 2 {
+        return Err(anyhow::anyhow!("Input buffer too small"));
+      }
+      crate::simd::arm_optimized_common::ARMOptimizedSIMD::convert_to_complex_arm_optimized(
+        &samples.data,
+        &mut self.re_buf,
+        &mut self.im_buf,
+        self.gain,
+        phase_step,
+        self.fft_size,
+      );
+    } else {
+      let bytes_per_sample = samples
+        .sample_encoding
+        .bytes_per_element()
+        .ok_or_else(|| anyhow::anyhow!("Unsupported IQ storage width"))?
+        * 2;
+      let bytes_needed = self.fft_size.saturating_mul(bytes_per_sample);
+      if samples.data.len() < bytes_needed {
+        return Err(anyhow::anyhow!("Input buffer too small"));
+      }
+      let decoded = samples
+        .sample_encoding
+        .decode_iq(&samples.data[..bytes_needed])?;
+      for (index, sample) in decoded.iter().enumerate() {
+        let phase = phase_step * index as f32;
+        let (sin, cos) = phase.sin_cos();
+        let i = sample.re * self.gain;
+        let q = sample.im * self.gain;
+        self.re_buf[index] = i * cos - q * sin;
+        self.im_buf[index] = i * sin + q * cos;
+      }
+    }
 
     if self.window_type != WindowType::None
       && self.window_type != WindowType::Rectangular
@@ -243,6 +267,7 @@ mod tests {
 
     let samples = RawSamples {
       data: vec![100u8; 256],
+      sample_encoding: Default::default(),
       sample_rate: 32000,
       spectrum_iq_data: None,
       spectrum_ppm_correction: None,

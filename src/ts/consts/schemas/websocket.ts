@@ -6,6 +6,7 @@
  */
 
 import { type GeolocationData } from "@n-apt/types/geolocation";
+import type { IqSampleEncoding } from "@n-apt/math/iqSamples";
 export { type GeolocationData };
 
 export type DeviceState =
@@ -200,6 +201,7 @@ export type IqRawFramePayload = {
   timestamp?: number;
   data_type: "iq_raw";
   sample_rate?: number;
+  /** U8 display samples; native-depth live/file bytes may be carried separately. */
   iq_data: Uint8Array;
   /** Optional uncorrected sibling used only by the WebGPU spectrum path. */
   spectrum_iq_data?: Uint8Array;
@@ -209,11 +211,14 @@ export type IqRawFramePayload = {
     input_per_output: number;
     source_offset: number;
   };
+  /** Exact native-depth IQ bytes used by demodulators when the source is not U8. */
+  demod_iq_data?: Uint8Array;
+  iq_sample_encoding?: IqSampleEncoding;
 };
 
 /** Live I/Q frame with source identity and lifecycle ordering metadata. */
 export type IqRawFrameV2 = IqRawFramePayload & {
-  protocol_version: 2;
+  protocol_version: 2 | 3;
   source_id: string;
   stream_epoch: number;
   sequence: number;
@@ -226,7 +231,7 @@ export type IqAppliedStreamOptions =
 
 /** General I/Q payload used by file playback and local analysis previews. */
 export type IqRawFrame = IqRawFramePayload & {
-  protocol_version?: 2;
+  protocol_version?: 2 | 3;
   source_id?: string;
   stream_epoch?: number;
   sequence?: number;
@@ -236,13 +241,17 @@ export type IqRawFrame = IqRawFramePayload & {
 /** Shared renderer input also carries file frames without live stream metadata. */
 export type LiveFrameData = IqRawFrame;
 
-export type IqElementType = "u8";
+export type IqElementType = "u8" | "integer";
 export type IqLayout = "interleaved_iq";
 
 export interface IqFormat {
   element_type: IqElementType;
   layout: IqLayout;
   typed_array: "Uint8Array";
+  /** Active backend encoding; the websocket payload stays a byte array. */
+  sample_encoding?: IqSampleEncoding;
+  /** Precision levels this backend can output without up-converting samples. */
+  supported_bits_per_element?: IqSampleEncoding["bits_per_element"][];
 }
 
 export type CaptureFileType = ".napt" | ".wav" | ".iq";

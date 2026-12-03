@@ -910,6 +910,11 @@ async fn run_runtime(
             processor.displayed_center_frequency(),
             processor.get_sample_rate(),
             Arc::new(processor.frame.last_frame_raw_iq.clone()),
+            (!processor.frame.last_frame_demod_iq.is_empty()).then(|| {
+              Arc::new(processor.frame.last_frame_demod_iq.clone())
+            }),
+            (!processor.frame.last_frame_demod_iq.is_empty())
+              .then(|| processor.frame.last_frame_iq_encoding.clone()),
             (!processor.frame.last_frame_spectrum_iq.is_empty()).then(|| {
               Arc::new(processor.frame.last_frame_spectrum_iq.clone())
             }),
@@ -920,6 +925,8 @@ async fn run_runtime(
           center_frequency,
           sample_rate,
           iq_data,
+          demod_iq_data,
+          iq_sample_encoding,
           spectrum_iq_data,
           spectrum_ppm_correction,
         ) = match frame {
@@ -936,7 +943,7 @@ async fn run_runtime(
           }
         };
         {
-          let published = stream_manager.publish_iq_frame_with_spectrum_correction(
+          let published = stream_manager.publish_iq_frame_with_sample_encoding(
             &key,
             chrono::Utc::now().timestamp_millis(),
             Some(center_frequency.into()),
@@ -944,6 +951,8 @@ async fn run_runtime(
             iq_data,
             spectrum_iq_data,
             spectrum_ppm_correction,
+            demod_iq_data,
+            iq_sample_encoding,
             false,
           ).is_ok();
           if published {

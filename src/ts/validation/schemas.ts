@@ -6,6 +6,10 @@
 import { z } from "zod";
 import type { TrustLevel, ExpectedLatency } from "./types";
 
+// The app's strict CSP disallows string evaluation. Disable Zod's JIT probe
+// before constructing schemas so it never attempts `new Function` at runtime.
+z.config({ jitless: true });
+
 // Rust stream and status messages represent center frequency as u64 hertz.
 // JavaScript can represent only safe integers exactly.
 export const CenterFrequencyHzSchema = z.number().int().nonnegative();
@@ -13,10 +17,31 @@ export const CenterFrequencyHzSchema = z.number().int().nonnegative();
 export const RxCenterFrequencyHzSchema = CenterFrequencyHzSchema.min(1).max(
   4_294_967_295,
 );
-// The app's strict CSP disallows string evaluation. Disable Zod's JIT probe
-// before constructing schemas so it never attempts `new Function` at runtime.
-z.config({ jitless: true });
 
+const IqBitDepthSchema = z.union([
+  z.literal(8),
+  z.literal(10),
+  z.literal(12),
+  z.literal(16),
+]);
+
+export const IqSampleEncodingSchema = z.object({
+  element_type: z.literal("integer"),
+  bits_per_element: IqBitDepthSchema,
+  storage_bits_per_element: z.union([z.literal(8), z.literal(16)]),
+  signed: z.boolean(),
+  byte_order: z.enum(["little", "big"]),
+  bit_alignment: z.enum(["right", "left"]),
+  normalization: z.string(),
+});
+
+export const IqFormatSchema = z.object({
+  element_type: z.enum(["u8", "integer"]),
+  layout: z.literal("interleaved_iq"),
+  typed_array: z.literal("Uint8Array"),
+  sample_encoding: IqSampleEncodingSchema.optional(),
+  supported_bits_per_element: z.array(IqBitDepthSchema).optional(),
+});
 // Preprocesses null values to undefined so they map properly to optional types rather than null
 const _nullableToOptional = <T extends z.ZodTypeAny>(schema: T) =>
   z.preprocess((val) => (val === null ? undefined : val), schema.optional());
@@ -145,13 +170,7 @@ export const DeviceProfileSchema = z.object({
     })
     .nullable()
     .optional(),
-  iq_format: z
-    .object({
-      element_type: z.literal("u8"),
-      layout: z.literal("interleaved_iq"),
-      typed_array: z.literal("Uint8Array"),
-    })
-    .optional(),
+  iq_format: IqFormatSchema.optional(),
 });
 
 export const SourceCapabilitySchema = z.enum(["rx", "tx", "tx_rx", "mock"]);
@@ -168,13 +187,7 @@ export const SourceCapabilitiesSchema = z.object({
   active_duplex_modes: z.array(DeviceActiveModeSchema).nullable().optional(),
   supports_approx_dbm: z.boolean(),
   power_calibration: DeviceProfileSchema.shape.power_calibration,
-  iq_format: z
-    .object({
-      element_type: z.literal("u8"),
-      layout: z.literal("interleaved_iq"),
-      typed_array: z.literal("Uint8Array"),
-    })
-    .optional(),
+  iq_format: IqFormatSchema.optional(),
   supported_controls: z.array(z.string()),
   sample_rates: z.array(z.number()),
   max_sample_rate: z.number(),
@@ -296,13 +309,7 @@ export const SourceInfoSchema = z.object({
     })
     .nullable()
     .optional(),
-  iq_format: z
-    .object({
-      element_type: z.literal("u8"),
-      layout: z.literal("interleaved_iq"),
-      typed_array: z.literal("Uint8Array"),
-    })
-    .optional(),
+  iq_format: IqFormatSchema.optional(),
   capabilities: SourceCapabilitiesSchema.optional(),
   stream_key: z.string().optional(),
   stream_key_kind: z.enum(["serial", "source_id"]).optional(),

@@ -119,6 +119,9 @@ pub struct StreamFrame {
   pub center_frequency_hz: Option<u64>,
   pub sample_rate_hz: u32,
   pub iq_data: Arc<Vec<u8>>,
+  /// Optional exact high-precision bytes for the demodulation path.
+  pub demod_iq_data: Option<Arc<Vec<u8>>>,
+  pub iq_sample_encoding: Option<crate::signal_port::fft::types::IqSampleEncoding>,
   /// Untouched RTL-SDR source bytes paired with a frontend GPU correction.
   pub spectrum_iq_data: Option<Arc<Vec<u8>>>,
   pub spectrum_ppm_correction:
@@ -572,6 +575,8 @@ impl StreamingSourceModeManager {
       iq_data,
       None,
       None,
+      None,
+      None,
       is_tx_preview,
       true,
     )
@@ -598,6 +603,43 @@ impl StreamingSourceModeManager {
       iq_data,
       spectrum_iq_data,
       spectrum_ppm_correction,
+      None,
+      None,
+      is_tx_preview,
+      true,
+    )
+  }
+
+  /// Publish a U8 display frame together with optional native-depth bytes.
+  /// The paired encoding is carried with the same sequence and epoch so the
+  /// client cannot accidentally interpret samples using stale device state.
+  pub fn publish_iq_frame_with_sample_encoding(
+    &self,
+    key: &StreamKey,
+    timestamp: i64,
+    center_frequency_hz: Option<u64>,
+    sample_rate_hz: u32,
+    iq_data: Arc<Vec<u8>>,
+    spectrum_iq_data: Option<Arc<Vec<u8>>>,
+    spectrum_ppm_correction: Option<
+      crate::signal_port::fft::types::PpmSpectrumCorrection,
+    >,
+    demod_iq_data: Option<Arc<Vec<u8>>>,
+    iq_sample_encoding: Option<
+      crate::signal_port::fft::types::IqSampleEncoding,
+    >,
+    is_tx_preview: bool,
+  ) -> Result<StreamFrame, StreamError> {
+    self.publish_iq_frame_with_metadata_inner(
+      key,
+      timestamp,
+      center_frequency_hz,
+      sample_rate_hz,
+      iq_data,
+      spectrum_iq_data,
+      spectrum_ppm_correction,
+      demod_iq_data,
+      iq_sample_encoding,
       is_tx_preview,
       true,
     )
@@ -623,6 +665,8 @@ impl StreamingSourceModeManager {
       center_frequency_hz,
       sample_rate_hz,
       iq_data,
+      None,
+      None,
       None,
       None,
       is_tx_preview,
@@ -661,6 +705,10 @@ impl StreamingSourceModeManager {
     spectrum_ppm_correction: Option<
       crate::signal_port::fft::types::PpmSpectrumCorrection,
     >,
+    demod_iq_data: Option<Arc<Vec<u8>>>,
+    iq_sample_encoding: Option<
+      crate::signal_port::fft::types::IqSampleEncoding,
+    >,
     is_tx_preview: bool,
     emit_to_tx_bus: bool,
   ) -> Result<StreamFrame, StreamError> {
@@ -680,6 +728,8 @@ impl StreamingSourceModeManager {
       center_frequency_hz,
       sample_rate_hz,
       iq_data,
+      demod_iq_data,
+      iq_sample_encoding,
       spectrum_iq_data,
       spectrum_ppm_correction,
       is_tx_preview,
