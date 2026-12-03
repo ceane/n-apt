@@ -306,6 +306,8 @@ async fn test_live_iq_frames_are_encrypted_with_vault_key() {
         power_scale: None,
         is_tx_monitor: false,
         iq_data: original_iq.clone(),
+        demod_iq_data: vec![],
+        iq_sample_encoding: None,
         is_tx_preview: None,
       }))
       .is_ok()

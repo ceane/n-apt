@@ -7,6 +7,7 @@ import { SignalConfigNode } from "@n-apt/demodulation/react-flow/nodes/SignalCon
 import spectrumReducer from "@n-apt/redux/slices/spectrumSlice";
 import websocketReducer from "@n-apt/redux/slices/websocketSlice";
 import sourceRoutingReducer from "@n-apt/redux/slices/sourceRoutingSlice";
+import waterfallReducer from "@n-apt/redux/slices/waterfallSlice";
 import { buildAppTheme } from "@n-apt/ui/Theme";
 
 const mockSignalDisplayProps: Record<string, unknown>[] = [];
@@ -95,6 +96,7 @@ describe("SignalConfigNode", () => {
         spectrum: spectrumReducer,
         websocket: websocketReducer,
         sourceRouting: sourceRoutingReducer,
+        waterfall: waterfallReducer,
       },
     });
 
@@ -119,14 +121,22 @@ describe("SignalConfigNode", () => {
       </Provider>,
     );
 
-    expect(screen.getByRole("combobox", { name: "Temporal Resolution" })).toHaveValue("lossless");
-    expect(store.getState().spectrum.displayTemporalResolution).toBe("lossless");
-    expect(screen.queryByTestId("demod-quality-status")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("combobox", { name: "Temporal Resolution" }),
+    ).toHaveValue("lossless");
+    expect(store.getState().spectrum.displayTemporalResolution).toBe(
+      "lossless",
+    );
+    expect(
+      screen.queryByTestId("demod-quality-status"),
+    ).not.toBeInTheDocument();
     await waitFor(() => {
       expect(mockSetDemodQualityStatus).toHaveBeenCalledWith(
         expect.objectContaining({
           fit: "unmet",
-          reasons: expect.arrayContaining([expect.stringMatching(/32768|receive-capable/)]),
+          reasons: expect.arrayContaining([
+            expect.stringMatching(/32768|receive-capable/),
+          ]),
         }),
       );
     });
@@ -148,6 +158,7 @@ describe("SignalConfigNode", () => {
         spectrum: spectrumReducer,
         websocket: websocketReducer,
         sourceRouting: sourceRoutingReducer,
+        waterfall: waterfallReducer,
       },
     });
 

@@ -24,11 +24,11 @@ type PlaybackFrameUpdate = {
 
 export function getIqFrameTimestampAtOffset(
   updates: PlaybackFrameUpdate[],
-  sampleOffset: number,
+  byteOffset: number,
 ): number | null {
   let timestamp: number | null = null;
   for (const update of updates) {
-    if (update.sample_offset > sampleOffset) break;
+    if (update.sample_offset > byteOffset) break;
     if (update.kind === "Frame" && Number.isFinite(update.timestamp_us)) {
       timestamp = update.timestamp_us! / 1000;
     }
@@ -38,25 +38,28 @@ export function getIqFrameTimestampAtOffset(
 
 export function getIqFrameAtOffset(
   iq: Uint8Array,
-  sampleOffset: number,
+  byteOffset: number,
   initialFftSize: number,
   updates: PlaybackFrameUpdate[],
   bytesPerComplexSample = 2,
 ): { data: Uint8Array; nextOffset: number; fftSize: number } | null {
   let fftSize = initialFftSize;
   for (const update of updates) {
-    if (Number(update.sample_offset) > sampleOffset) break;
+    if (Number(update.sample_offset) > byteOffset) break;
     const patchedSize = Number(update.patch?.fft_size);
     if (Number.isInteger(patchedSize) && patchedSize > 0) fftSize = patchedSize;
   }
   const byteLength = fftSize * bytesPerComplexSample;
-  const byteOffset = sampleOffset * bytesPerComplexSample;
-  if (!Number.isSafeInteger(byteLength) || byteLength <= 0 || byteOffset + byteLength > iq.length) {
+  if (
+    !Number.isSafeInteger(byteLength) ||
+    byteLength <= 0 ||
+    byteOffset + byteLength > iq.length
+  ) {
     return null;
   }
   return {
     data: iq.subarray(byteOffset, byteOffset + byteLength),
-    nextOffset: sampleOffset + fftSize,
+    nextOffset: byteOffset + byteLength,
     fftSize,
   };
 }
@@ -112,8 +115,7 @@ export const usePlaybackAnimation = ({
           ? Number(channelData.sample_rate_hz) /
             Number(channelData.bins_per_frame || fftSize)
           : 0;
-      const frameRate =
-        channelData.frame_rate || inferredIqFrameRate || 30;
+      const frameRate = channelData.frame_rate || inferredIqFrameRate || 30;
       const frameInterval = 1000 / frameRate;
 
       // Reset timer if we just started or resumed from pause
@@ -164,10 +166,12 @@ export const usePlaybackAnimation = ({
           const bytesPerDemodComplexSample = rawIq
             ? getIqComponentStorageBytes(sampleEncoding) * 2
             : 2;
-          const updates = (channelData.frame_updates || []) as PlaybackFrameUpdate[];
+          const updates = (channelData.frame_updates ||
+            []) as PlaybackFrameUpdate[];
           while (
             frameUpdateIndexRef.current < updates.length &&
-            Number(updates[frameUpdateIndexRef.current].sample_offset) <= iqFrameOffsetRef.current
+            Number(updates[frameUpdateIndexRef.current].sample_offset) <=
+              iqFrameOffsetRef.current
           ) {
             const update = updates[frameUpdateIndexRef.current++];
             playbackMetadataRef.current = {
@@ -195,30 +199,44 @@ export const usePlaybackAnimation = ({
               fft_size: channelData.bins_per_frame || fftSize || 2048,
               fft_window: channelData.fft_window,
             };
-            currentFftSizeRef.current = channelData.bins_per_frame || fftSize || 2048;
+            currentFftSizeRef.current =
+              channelData.bins_per_frame || fftSize || 2048;
             while (
               frameUpdateIndexRef.current < updates.length &&
               Number(updates[frameUpdateIndexRef.current].sample_offset) <= 0
             ) {
               const update = updates[frameUpdateIndexRef.current++];
-              playbackMetadataRef.current = { ...playbackMetadataRef.current, ...update.patch };
+              playbackMetadataRef.current = {
+                ...playbackMetadataRef.current,
+                ...update.patch,
+              };
               const patchedFftSize = Number(update.patch?.fft_size);
               if (Number.isInteger(patchedFftSize) && patchedFftSize > 0) {
                 currentFftSizeRef.current = patchedFftSize;
               }
             }
-            frame = getIqFrameAtOffset(fullIq, 0, currentFftSizeRef.current, updates);
+            frame = getIqFrameAtOffset(
+              fullIq,
+              0,
+              currentFftSizeRef.current,
+              updates,
+            );
           }
 
-          const demodFrame = rawIq && frame
-            ? getIqFrameAtOffset(
-                rawIq,
-                frame.nextOffset - frame.fftSize,
-                frame.fftSize,
-                updates,
-                bytesPerDemodComplexSample,
-              )
-            : null;
+          const displayFrameStartByteOffset = frame
+            ? frame.nextOffset - frame.data.byteLength
+            : 0;
+          const demodFrame =
+            rawIq && frame
+              ? getIqFrameAtOffset(
+                  rawIq,
+                  (displayFrameStartByteOffset / 2) *
+                    bytesPerDemodComplexSample,
+                  frame.fftSize,
+                  [],
+                  bytesPerDemodComplexSample,
+                )
+              : null;
 
           const chunk = frame?.data;
           if (frame) {
@@ -226,16 +244,17 @@ export const usePlaybackAnimation = ({
             iqFrameOffsetRef.current = frame.nextOffset;
           }
 
-          if (chunk && chunk.length >= 2) {
+          if (frame && chunk && chunk.length >= 2) {
             const playbackMetadata = playbackMetadataRef.current || {};
             const capturedTimestamp = getIqFrameTimestampAtOffset(
               updates,
-              iqFrameOffsetRef.current - (frame?.fftSize ?? chunk.byteLength / 2),
+              frame.nextOffset - frame.data.byteLength,
             );
             fftCanvasDataRef.current = {
               type: "spectrum",
               center_frequency_hz: Number(
-                playbackMetadata.center_frequency_hz ?? channelData.center_freq_hz,
+                playbackMetadata.center_frequency_hz ??
+                  channelData.center_freq_hz,
               ),
               sample_rate: Number(
                 playbackMetadata.sample_rate_hz ?? channelData.sample_rate_hz,

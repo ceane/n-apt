@@ -368,8 +368,10 @@ export const AptNode: React.FC<AptNodeProps> = ({ id, data }) => {
     canvas.height = image.height;
     const context = canvas.getContext("2d");
     if (!context) return;
+    const pixelData = new Uint8ClampedArray(image.pixels.length);
+    pixelData.set(image.pixels);
     context.putImageData(
-      new ImageData(image.pixels, image.width, image.height),
+      new ImageData(pixelData, image.width, image.height),
       0,
       0,
     );

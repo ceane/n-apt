@@ -1,7 +1,5 @@
-import type {
-  IqFrameStatus,
-  IqSampleEncoding,
-} from "@n-apt/consts/schemas/websocket";
+import type { IqFrameStatus } from "@n-apt/consts/schemas/websocket";
+import type { IqSampleEncoding } from "@n-apt/math/iqSamples";
 
 const V2_FIXED_HEADER_BYTES = 56;
 const V3_FIXED_HEADER_BYTES = 60;
@@ -75,19 +73,22 @@ export const decodeIqFrameEnvelope = (
   buffer: ArrayBuffer,
 ): DecodedIqFrameEnvelope => {
   const bytes = new Uint8Array(buffer);
-  if (bytes.length < V2_FIXED_HEADER_BYTES) throw new Error("Invalid I/Q frame: truncated header");
+  if (bytes.length < V2_FIXED_HEADER_BYTES) {
+    throw new Error("Invalid I/Q frame: shorter than the v2 fixed header");
+  }
   const view = new DataView(buffer);
   if (!isV2Envelope(bytes)) {
     throw new Error("Invalid I/Q frame: unsupported protocol magic");
   }
-  const version = view.getUint8(4);
-  const fixedHeaderBytes = version === 2
-    ? V2_FIXED_HEADER_BYTES
-    : version === 3
-      ? V3_FIXED_HEADER_BYTES
-      : 0;
-  if (fixedHeaderBytes === 0 || bytes.length < fixedHeaderBytes) {
-    throw new Error(`Invalid I/Q frame version: ${version}`);
+  const wireVersion = view.getUint8(4);
+  if (wireVersion !== 2 && wireVersion !== 3) {
+    throw new Error(`Invalid I/Q frame version: ${wireVersion}`);
+  }
+  const version: 2 | 3 = wireVersion;
+  const fixedHeaderBytes =
+    version === 2 ? V2_FIXED_HEADER_BYTES : V3_FIXED_HEADER_BYTES;
+  if (bytes.length < fixedHeaderBytes) {
+    throw new Error(`Invalid I/Q frame: truncated v${version} header`);
   }
   const flags = view.getUint8(5);
   const frameStatus = view.getUint8(10);
@@ -145,9 +146,10 @@ export const decodeIqFrameEnvelope = (
       signed: (encodingFlags & 1) !== 0,
       byte_order: (encodingFlags & 2) !== 0 ? "big" : "little",
       bit_alignment: (encodingFlags & 4) !== 0 ? "left" : "right",
-      normalization: (encodingFlags & 1) !== 0
-        ? "value / midpoint"
-        : "(value - midpoint) / midpoint",
+      normalization:
+        (encodingFlags & 1) !== 0
+          ? "value / midpoint"
+          : "(value - midpoint) / midpoint",
     };
   }
   const encryptedPayload = new Uint8Array(buffer, headerLength);
@@ -168,7 +170,9 @@ export const decodeIqFrameEnvelope = (
       flags,
       frame_status: decodeFrameStatus(frameStatus),
       is_fresh: freshnessFlag === 0,
-      ...(displayPayloadBytes !== undefined ? { display_payload_bytes: displayPayloadBytes } : {}),
+      ...(displayPayloadBytes !== undefined
+        ? { display_payload_bytes: displayPayloadBytes }
+        : {}),
       ...(sampleEncoding ? { iq_sample_encoding: sampleEncoding } : {}),
     },
     encryptedPayload,

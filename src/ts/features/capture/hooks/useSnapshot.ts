@@ -2635,6 +2635,7 @@ function buildFastCustomCanvas(
     sourceName?: string;
     fftSize?: number | string;
     spectrogramType?: string;
+    metadata?: SnapshotMetadata;
     scratch?: FastFrameScratch | null;
   },
 ): HTMLCanvasElement | null {
