@@ -18,6 +18,7 @@ import {
   type WaterfallBinSubset,
 } from "@n-apt/spectrum/public/waterfallBinSubset";
 import { drawDiagonalStripePatternOnCanvas } from "@n-apt/layout/rendering/nonHardwarePattern";
+import { normalizeWaterfallDbForColor } from "@n-apt/spectrum/utils/waterfallColor";
 
 interface FrequencyRange {
   min: number;
@@ -79,6 +80,16 @@ interface FIFOWaterfallProps {
   /** Draw the non-hardware source stripe overlay above the waterfall plot. */
   nonHardwareSourcePattern?: boolean;
 }
+
+type CaptureRowColorCache = {
+  width: number;
+  minDb: number;
+  maxDb: number;
+  colormapLut: Uint8ClampedArray;
+  resampler: FIFOWaterfallProps["performScalarResampling"];
+  binSubsetKey: string;
+  rows: WeakMap<Float32Array, Uint8ClampedArray>;
+};
 
 const WaterfallViewport = styled.div`
   display: flex;
@@ -192,16 +203,20 @@ const addWaterfallFrame = (
   buffer.copyWithin(rowBytes, 0, (height - 1) * rowBytes);
 
   // Fill the top row using the precomputed gradient LUT
-  const dbRange = maxDb - minDb || 1;
   const lutMax = GRADIENT_LUT_SIZE - 1;
   const smear = Math.max(0, Math.min(Math.floor(retuneSmear), height - 1));
 
   for (let x = 0; x < width; x++) {
     const value = fftFrame[x];
     const dbValue = Number.isFinite(value) ? value : minDb;
-    const normalized = (dbValue - minDb) / dbRange;
     const lutIdx =
-      Math.max(0, Math.min(lutMax, Math.round(normalized * lutMax))) * 4;
+      Math.max(
+        0,
+        Math.min(
+          lutMax,
+          Math.round(normalizeWaterfallDbForColor(dbValue, minDb, maxDb) * lutMax),
+        ),
+      ) * 4;
     const r = lut[lutIdx];
     const g = lut[lutIdx + 1];
     const b = lut[lutIdx + 2];
@@ -352,9 +367,8 @@ export const FIFOWaterfall = memo<FIFOWaterfallProps>(
     }, [colormap]);
 
     const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
-    const captureHistoryCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const captureBufferRef = useRef<Uint8ClampedArray | null>(null);
-    const captureResampledRef = useRef<Float32Array | null>(null);
+    const captureRowColorCacheRef = useRef<CaptureRowColorCache | null>(null);
     const captureCanvasRendererRef = useRef<FifoWaterfall2DRenderer | null>(
       null,
     );
@@ -370,56 +384,94 @@ export const FIFOWaterfall = memo<FIFOWaterfallProps>(
       if (captureBufferRef.current?.length !== bufferLength) {
         captureBufferRef.current = new Uint8ClampedArray(bufferLength);
       }
-      if (captureResampledRef.current?.length !== renderWidth) {
-        captureResampledRef.current = new Float32Array(renderWidth);
-      }
-      const buffer = captureBufferRef.current;
-      fillWaterfallBuffer(buffer, renderWidth, renderHeight);
-      const resampled = captureResampledRef.current;
-      let replayedRows = 0;
+      const sourceRows: Float32Array[] = [];
       waveformFeed.subscribe((row) => {
-        const selected = selectWaterfallBinSubset(
-          row,
-          binSubset ?? DEFAULT_WATERFALL_BIN_SUBSET,
-        );
+        if (row.length > 0) sourceRows.push(row);
+      })();
+
+      const selectedBinSubset = binSubset ?? DEFAULT_WATERFALL_BIN_SUBSET;
+      const binSubsetKey = `${selectedBinSubset.mode}:${selectedBinSubset.parity}`;
+      let rowColorCache = captureRowColorCacheRef.current;
+      if (
+        !rowColorCache ||
+        rowColorCache.width !== renderWidth ||
+        rowColorCache.minDb !== fftMin ||
+        rowColorCache.maxDb !== fftMax ||
+        rowColorCache.colormapLut !== colormapLut ||
+        rowColorCache.resampler !== performScalarResampling ||
+        rowColorCache.binSubsetKey !== binSubsetKey
+      ) {
+        rowColorCache = {
+          width: renderWidth,
+          minDb: fftMin,
+          maxDb: fftMax,
+          colormapLut,
+          resampler: performScalarResampling,
+          binSubsetKey,
+          rows: new WeakMap(),
+        };
+        captureRowColorCacheRef.current = rowColorCache;
+      }
+
+      const cachedRows = rowColorCache.rows;
+      const colorizeRow = (row: Float32Array) => {
+        const cached = cachedRows.get(row);
+        if (cached) return cached;
+
+        const selected = selectWaterfallBinSubset(row, selectedBinSubset);
+        const resampled = new Float32Array(renderWidth);
         const renderedRow = performScalarResampling(
           selected,
           renderWidth,
           resampled,
         );
         if (renderedRow !== resampled) resampled.set(renderedRow);
-        addWaterfallFrame(
-          buffer,
-          resampled,
-          renderWidth,
-          renderHeight,
-          retuneSmear * (window.devicePixelRatio || 1),
-          1,
-          fftMin,
-          fftMax,
-          colormapLut,
-        );
-        replayedRows++;
-      })();
+
+        const colors = new Uint8ClampedArray(renderWidth * 4);
+        const lutMax = GRADIENT_LUT_SIZE - 1;
+        for (let x = 0; x < renderWidth; x++) {
+          const value = Number.isFinite(resampled[x]) ? resampled[x] : fftMin;
+          const lutIndex =
+            Math.max(
+              0,
+              Math.min(
+                lutMax,
+                Math.round(normalizeWaterfallDbForColor(value, fftMin, fftMax) * lutMax),
+              ),
+            ) * 4;
+          const pixelIndex = x * 4;
+          colors[pixelIndex] = colormapLut[lutIndex];
+          colors[pixelIndex + 1] = colormapLut[lutIndex + 1];
+          colors[pixelIndex + 2] = colormapLut[lutIndex + 2];
+          colors[pixelIndex + 3] = 255;
+        }
+        cachedRows.set(row, colors);
+        return colors;
+      };
+
+      const buffer = captureBufferRef.current;
+      const visibleRowCount = Math.min(sourceRows.length, renderHeight);
+      if (visibleRowCount === 0) {
+        fillWaterfallBuffer(buffer, renderWidth, renderHeight);
+      } else {
+        // Expand populated history to fill the capture without blending hues.
+        const bytesPerRow = renderWidth * 4;
+        for (let y = 0; y < renderHeight; y++) {
+          const age = Math.floor((y * visibleRowCount) / renderHeight);
+          const sourceRow = sourceRows[sourceRows.length - 1 - age];
+          buffer.set(colorizeRow(sourceRow), y * bytesPerRow);
+        }
+      }
+
       const canvas =
         captureCanvasRef.current ?? document.createElement("canvas");
       captureCanvasRef.current = canvas;
       if (canvas.width !== renderWidth) canvas.width = renderWidth;
       if (canvas.height !== renderHeight) canvas.height = renderHeight;
-      const historyCanvas =
-        captureHistoryCanvasRef.current ?? document.createElement("canvas");
-      captureHistoryCanvasRef.current = historyCanvas;
-      if (historyCanvas.width !== renderWidth) {
-        historyCanvas.width = renderWidth;
-      }
-      if (historyCanvas.height !== renderHeight) {
-        historyCanvas.height = renderHeight;
-      }
-      const historyContext = historyCanvas.getContext("2d");
       const context = canvas.getContext("2d");
-      if (!historyContext || !context) return null;
+      if (!context) return null;
       captureCanvasRendererRef.current!.draw(
-        historyContext,
+        context,
         renderWidth,
         renderHeight,
         buffer,
@@ -428,35 +480,11 @@ export const FIFOWaterfall = memo<FIFOWaterfallProps>(
         effectiveHistoryFill === "immutable" ? historyZoom : 1,
         effectiveHistoryFill === "immutable" ? historyPan : 0,
       );
-
-      // The source feed retains 512 rows, while a high-DPI canvas can be
-      // taller. Scale its available history over the capture so the fast
-      // snapshot does not leave a permanent blank tail below the retained rows.
-      const populatedHeight = Math.min(renderHeight, replayedRows);
-      context.setTransform(1, 0, 0, 1, 0, 0);
-      context.clearRect(0, 0, renderWidth, renderHeight);
-      context.imageSmoothingEnabled = false;
-      if (populatedHeight > 0 && populatedHeight < renderHeight) {
-        context.drawImage(
-          historyCanvas,
-          0,
-          0,
-          renderWidth,
-          populatedHeight,
-          0,
-          0,
-          renderWidth,
-          renderHeight,
-        );
-      } else {
-        context.drawImage(historyCanvas, 0, 0);
-      }
       return canvas;
     }, [
       waveformFeed,
       binSubset,
       performScalarResampling,
-      retuneSmear,
       fftMin,
       fftMax,
       colormapLut,
