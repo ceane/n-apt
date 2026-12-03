@@ -54,7 +54,7 @@ describe("I/Q plane plotting", () => {
     expect(formatSampleRate(null)).toBe("—");
   });
 
-  it("composes an opaque I/Q snapshot with a VFO readout and no ticks", () => {
+  it("composes an opaque I/Q snapshot with a VFO readout and only edge ticks", () => {
     const context = {
       setTransform: jest.fn(),
       fillRect: jest.fn(),
@@ -103,6 +103,10 @@ describe("I/Q plane plotting", () => {
     expect(context.fillText).toHaveBeenCalledWith("1.428MHz", 16, 28);
     expect(context.fillText).toHaveBeenCalledWith("1.772MHz", 784, 28);
     expect(context.fillText).toHaveBeenCalledTimes(3);
+    expect(context).toHaveProperty("font", '16px "JetBrains Mono", monospace');
+    expect(context.fillRect).toHaveBeenCalledWith(16, 47, 1, 9);
+    expect(context.fillRect).toHaveBeenCalledWith(784, 47, 1, 9);
+    expect(context.fillRect).toHaveBeenCalledTimes(3);
     expect(drawVfoAxis).not.toHaveBeenCalled();
   });
 });

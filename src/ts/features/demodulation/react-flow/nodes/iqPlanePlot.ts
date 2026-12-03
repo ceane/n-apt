@@ -1,3 +1,8 @@
+import {
+  DENSE_FREQUENCY_CENTER_FONT_PX,
+  DENSE_FREQUENCY_LABEL_FONT_PX,
+  DENSE_FREQUENCY_TICK_LENGTH_PX,
+} from "@n-apt/layout/rendering/frequencyAxis";
 import { formatFrequency } from "@n-apt/math/frequency";
 
 export type IqPlanePoint = { i: number; q: number };
@@ -123,7 +128,7 @@ export type ComposeIqPlaneSnapshotOptions = {
   theme: IqPlaneSnapshotTheme;
 };
 
-/** Creates a fully opaque I/Q snapshot with a VFO readout and no axis ticks. */
+/** Creates a fully opaque I/Q snapshot with a VFO readout and edge ticks. */
 export const composeIqPlaneSnapshotCanvas = ({
   sourceCanvas,
   outputCanvas,
@@ -139,7 +144,7 @@ export const composeIqPlaneSnapshotCanvas = ({
   const canvas = outputCanvas ?? document.createElement("canvas");
   const width = sourceCanvas.width;
   const showVfo = centerFrequencyHz !== undefined && Number.isFinite(centerFrequencyHz);
-  const headerHeight = showVfo ? Math.round(28 * devicePixelRatio) : 0;
+  const headerHeight = showVfo ? Math.max(40, Math.round(28 * devicePixelRatio)) : 0;
   const height = sourceCanvas.height + headerHeight;
   if (canvas.width !== width) canvas.width = width;
   if (canvas.height !== height) canvas.height = height;
@@ -159,17 +164,23 @@ export const composeIqPlaneSnapshotCanvas = ({
       trimTrailingZeros: true,
     });
     context.fillStyle = theme.textPrimary;
-    context.font = `600 ${12 * devicePixelRatio}px "JetBrains Mono", monospace`;
+    context.font = `bold ${DENSE_FREQUENCY_CENTER_FONT_PX}px "JetBrains Mono", monospace`;
     context.textAlign = "center";
     context.textBaseline = "middle";
     context.fillText(`○  ${formatLabel(centerFrequencyHz)}`, width / 2, headerHeight / 2);
     if (frequencyRange) {
       const inset = 8 * devicePixelRatio;
       context.fillStyle = theme.textSecondary;
+      context.font = `${DENSE_FREQUENCY_LABEL_FONT_PX}px "JetBrains Mono", monospace`;
       context.textAlign = "left";
       context.fillText(formatLabel(frequencyRange.min), inset, headerHeight / 2);
       context.textAlign = "right";
       context.fillText(formatLabel(frequencyRange.max), width - inset, headerHeight / 2);
+
+      context.fillStyle = theme.border;
+      const tickTop = headerHeight - DENSE_FREQUENCY_TICK_LENGTH_PX;
+      context.fillRect(inset, tickTop, 1, DENSE_FREQUENCY_TICK_LENGTH_PX);
+      context.fillRect(width - inset, tickTop, 1, DENSE_FREQUENCY_TICK_LENGTH_PX);
     }
   }
 
