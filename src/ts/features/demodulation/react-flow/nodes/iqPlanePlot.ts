@@ -1,3 +1,10 @@
+import {
+  DENSE_FREQUENCY_CENTER_FONT_PX,
+  DENSE_FREQUENCY_LABEL_FONT_PX,
+  DENSE_FREQUENCY_TICK_LENGTH_PX,
+} from "@n-apt/layout/rendering/frequencyAxis";
+import { formatFrequency } from "@n-apt/math/frequency";
+
 export type IqPlanePoint = { i: number; q: number };
 export type IqPlaneMetadata = {
   sampleRateHz: number | null;
@@ -121,10 +128,13 @@ export type ComposeIqPlaneSnapshotOptions = {
   theme: IqPlaneSnapshotTheme;
 };
 
-/** Creates a fully opaque I/Q snapshot without a frequency-axis header. */
+/** Creates a fully opaque I/Q snapshot with a VFO readout and edge ticks. */
 export const composeIqPlaneSnapshotCanvas = ({
   sourceCanvas,
   outputCanvas,
+  frequencyRange,
+  centerFrequencyHz,
+  devicePixelRatio = 1,
   theme,
 }: ComposeIqPlaneSnapshotOptions): HTMLCanvasElement | null => {
   if (!sourceCanvas || sourceCanvas.width < 1 || sourceCanvas.height < 1) {
@@ -133,7 +143,9 @@ export const composeIqPlaneSnapshotCanvas = ({
 
   const canvas = outputCanvas ?? document.createElement("canvas");
   const width = sourceCanvas.width;
-  const height = sourceCanvas.height;
+  const showVfo = centerFrequencyHz !== undefined && Number.isFinite(centerFrequencyHz);
+  const headerHeight = showVfo ? Math.max(40, Math.round(28 * devicePixelRatio)) : 0;
+  const height = sourceCanvas.height + headerHeight;
   if (canvas.width !== width) canvas.width = width;
   if (canvas.height !== height) canvas.height = height;
 
@@ -144,7 +156,33 @@ export const composeIqPlaneSnapshotCanvas = ({
   context.fillStyle = theme.background;
   context.fillRect(0, 0, width, height);
   context.imageSmoothingEnabled = false;
-  context.drawImage(sourceCanvas, 0, 0);
+  context.drawImage(sourceCanvas, 0, headerHeight);
+  if (showVfo) {
+    const formatLabel = (frequency: number) => formatFrequency(frequency, {
+      precisionMHz: 4,
+      precisionKHz: 2,
+      trimTrailingZeros: true,
+    });
+    context.fillStyle = theme.textPrimary;
+    context.font = `bold ${DENSE_FREQUENCY_CENTER_FONT_PX}px "JetBrains Mono", monospace`;
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillText(`○  ${formatLabel(centerFrequencyHz)}`, width / 2, headerHeight / 2);
+    if (frequencyRange) {
+      const inset = 8 * devicePixelRatio;
+      context.fillStyle = theme.textSecondary;
+      context.font = `${DENSE_FREQUENCY_LABEL_FONT_PX}px "JetBrains Mono", monospace`;
+      context.textAlign = "left";
+      context.fillText(formatLabel(frequencyRange.min), inset, headerHeight / 2);
+      context.textAlign = "right";
+      context.fillText(formatLabel(frequencyRange.max), width - inset, headerHeight / 2);
+
+      context.fillStyle = theme.border;
+      const tickTop = headerHeight - DENSE_FREQUENCY_TICK_LENGTH_PX;
+      context.fillRect(inset, tickTop, 1, DENSE_FREQUENCY_TICK_LENGTH_PX);
+      context.fillRect(width - inset, tickTop, 1, DENSE_FREQUENCY_TICK_LENGTH_PX);
+    }
+  }
 
   return canvas;
 };

@@ -49,6 +49,10 @@ export function buildFrequencyAxisTheme(
   };
 }
 
+export const DENSE_FREQUENCY_LABEL_FONT_PX = 16;
+export const DENSE_FREQUENCY_CENTER_FONT_PX = 18;
+export const DENSE_FREQUENCY_TICK_LENGTH_PX = 9;
+
 export function getFrequencyAxisHeight(detail: FrequencyAxisDetail): number {
   return detail === "dense" ? 58 : 40;
 }
@@ -89,9 +93,9 @@ function paintFrequencyAxis(
   const plotLeft = leftPad;
   const plotRight = outputWidth - rightPad;
   const targetTicks = detail === "dense" ? 9 : 10;
-  const labelFontPx = detail === "dense" ? 16 : 13;
-  const centerFontPx = detail === "dense" ? 18 : 15;
-  const tickLen = detail === "dense" ? 9 : 7;
+  const labelFontPx = detail === "dense" ? DENSE_FREQUENCY_LABEL_FONT_PX : 13;
+  const centerFontPx = detail === "dense" ? DENSE_FREQUENCY_CENTER_FONT_PX : 15;
+  const tickLen = detail === "dense" ? DENSE_FREQUENCY_TICK_LENGTH_PX : 7;
   const minorTickLen = detail === "dense" ? 5 : 4;
   const labelY = placement === "top" ? 24 : outputHeight - 11;
   const tickTop =

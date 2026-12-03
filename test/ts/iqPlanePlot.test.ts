@@ -54,10 +54,11 @@ describe("I/Q plane plotting", () => {
     expect(formatSampleRate(null)).toBe("—");
   });
 
-  it("composes an opaque snapshot containing only the I/Q plot", () => {
+  it("composes an opaque I/Q snapshot with a VFO readout and only edge ticks", () => {
     const context = {
       setTransform: jest.fn(),
       fillRect: jest.fn(),
+      fillText: jest.fn(),
       drawImage: jest.fn(),
       fillStyle: "",
     };
@@ -95,9 +96,17 @@ describe("I/Q plane plotting", () => {
 
     expect(snapshot).not.toBeNull();
     expect(snapshot?.width).toBe(800);
-    expect(snapshot?.height).toBe(600);
-    expect(context.fillRect).toHaveBeenCalledWith(0, 0, 800, 600);
-    expect(context.drawImage).toHaveBeenCalledWith(sourceCanvas, 0, 0);
+    expect(snapshot?.height).toBe(656);
+    expect(context.fillRect).toHaveBeenCalledWith(0, 0, 800, 656);
+    expect(context.drawImage).toHaveBeenCalledWith(sourceCanvas, 0, 56);
+    expect(context.fillText).toHaveBeenCalledWith("○  1.6MHz", 400, 28);
+    expect(context.fillText).toHaveBeenCalledWith("1.428MHz", 16, 28);
+    expect(context.fillText).toHaveBeenCalledWith("1.772MHz", 784, 28);
+    expect(context.fillText).toHaveBeenCalledTimes(3);
+    expect(context).toHaveProperty("font", '16px "JetBrains Mono", monospace');
+    expect(context.fillRect).toHaveBeenCalledWith(16, 47, 1, 9);
+    expect(context.fillRect).toHaveBeenCalledWith(784, 47, 1, 9);
+    expect(context.fillRect).toHaveBeenCalledTimes(3);
     expect(drawVfoAxis).not.toHaveBeenCalled();
   });
 });

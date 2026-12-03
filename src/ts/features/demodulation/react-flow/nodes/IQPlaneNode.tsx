@@ -540,6 +540,9 @@ export const IQPlaneNode: React.FC<IQPlaneNodeProps> = ({
     const snapshotCanvas = composeIqPlaneSnapshotCanvas({
       sourceCanvas,
       outputCanvas: snapshotCanvasRef.current,
+      frequencyRange: vfo.visibleRange,
+      centerFrequencyHz: vfo.displayCenterFrequencyHz,
+      devicePixelRatio: window.devicePixelRatio || 1,
       theme: {
         background: theme.colors.background,
         surface: theme.colors.surface,

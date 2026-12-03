@@ -138,16 +138,20 @@ export function composeWaterfallCanvasWithDbAxis({
 
   const headerHeight = clampInset(uncroppedHeaderHeight, visibleContentHeight);
   if (headerHeight > 0) {
+    const scale = Math.min(1, outputCanvas.width / waterfallCanvas.width);
+    const headerWidth = Math.round(waterfallCanvas.width * scale);
+    const scaledHeight = Math.round(headerHeight * scale);
+    context.fillRect(0, 0, outputCanvas.width, headerHeight);
     context.drawImage(
       waterfallCanvas,
       0,
       0,
       waterfallCanvas.width,
       headerHeight,
-      0,
-      0,
-      outputCanvas.width,
-      headerHeight,
+      Math.floor((outputCanvas.width - headerWidth) / 2),
+      Math.floor((headerHeight - scaledHeight) / 2),
+      headerWidth,
+      scaledHeight,
     );
   }
 

@@ -2425,9 +2425,9 @@ export function renderStatsRowCanvas(
 ): HTMLCanvasElement | null {
   if (!statsLines.length) return null;
 
-  const plotLeft = 52;
-  const plotRight = 40;
-  const padY = 12;
+  const plotLeft = Math.min(52, Math.round(width * 0.04));
+  const plotRight = plotLeft;
+  const padY = 18;
   const fontBoost = aspectRatio && aspectRatio !== "default" ? 5 : 0;
   const baseFontSize = 17 + fontBoost;
   const lh = 30 + fontBoost;
@@ -2446,7 +2446,8 @@ export function renderStatsRowCanvas(
     ? linesWithoutSerial.slice(0, -1)
     : linesWithoutSerial;
   const locationLine = hasFullWidthLocation ? lastLine : null;
-  const splitIndex = Math.ceil(columnLines.length / 2);
+  const splitIndex =
+    width < 680 ? columnLines.length : Math.ceil(columnLines.length / 2);
   const leftLines = columnLines.slice(0, splitIndex);
   const rightLines = columnLines.slice(splitIndex);
   const canvas = acquireCanvas(pool, "statsRow", width, 1);
@@ -2456,8 +2457,10 @@ export function renderStatsRowCanvas(
   ctx.font = font;
   const markerWidth = ctx.measureText("-").width + 4;
   const availableWidth = Math.max(1, width - plotLeft - plotRight);
-  const centerGap = Math.max(32, Math.round(availableWidth * 0.08));
-  const columnWidth = Math.max(1, (availableWidth - centerGap) / 2);
+  const centerGap = 32;
+  const columnWidth = rightLines.length
+    ? Math.max(1, (availableWidth - centerGap) / 2)
+    : availableWidth;
   const rightColumnX = plotLeft + columnWidth + centerGap;
   const rows: { left: string; right?: string; gap?: number; continuation?: boolean }[] = [];
 
@@ -2550,20 +2553,6 @@ export function renderStatsRowCanvas(
   return canvas;
 }
 
-function _appendCanvasBelow(
-  topCanvas: HTMLCanvasElement,
-  bottomCanvas: HTMLCanvasElement,
-): HTMLCanvasElement {
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(topCanvas.width, bottomCanvas.width);
-  canvas.height = topCanvas.height + bottomCanvas.height;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return topCanvas;
-  ctx.drawImage(topCanvas, 0, 0);
-  ctx.drawImage(bottomCanvas, 0, topCanvas.height);
-  return canvas;
-}
-
 /**
  * Per-session reusable render targets for the fast snapshot path.
  *
@@ -2627,6 +2616,48 @@ function renderReusableStatsRow(
   );
   scratch.statsKey = key;
   return scratch.statsRow;
+}
+
+function buildFastCustomCanvas(
+  canvas: HTMLCanvasElement | null | undefined,
+  snapshot: SnapshotData | null,
+  theme: SnapshotTheme,
+  options?: {
+    showStats?: boolean;
+    sourceName?: string;
+    fftSize?: number | string;
+    spectrogramType?: string;
+    scratch?: FastFrameScratch | null;
+  },
+): HTMLCanvasElement | null {
+  if (!canvas || !snapshot || !options?.showStats) return canvas ?? null;
+
+  const stats = renderReusableStatsRow(
+    buildSnapshotStatsLines({
+      frequency_range: [snapshot.frequencyRange.min, snapshot.frequencyRange.max],
+      timestamp_label: fmtTimestamp(),
+      source_device: options.sourceName,
+      fft_size: options.fftSize ?? snapshot.fftSize,
+      spectrogram_type: options.spectrogramType,
+    }),
+    canvas.width,
+    theme,
+    undefined,
+    options.scratch,
+  );
+  if (!stats) return canvas;
+
+  const output = acquireCanvas(
+    options.scratch?.pool,
+    "customCanvasWithStats",
+    canvas.width,
+    canvas.height + stats.height,
+  );
+  const ctx = output.getContext("2d");
+  if (!ctx) return canvas;
+  ctx.drawImage(stats, 0, 0);
+  ctx.drawImage(canvas, 0, stats.height);
+  return output;
 }
 
 export function buildFastSpectrumCanvas(
@@ -3669,7 +3700,12 @@ export function useSnapshot(
       }
 
       if (target === "canvas") {
-        return canvases?.customCanvas ?? null;
+        return buildFastCustomCanvas(
+          canvases?.customCanvas,
+          snapshotData,
+          theme,
+          options,
+        );
       }
 
       if (target === "spectrum") {
@@ -5423,7 +5459,12 @@ export function useSnapshot(
       const getCanvas = () => {
         const canvases = getCanvases();
         if (target === "canvas") {
-          return canvases?.customCanvas ?? null;
+          return buildFastCustomCanvas(
+            canvases?.customCanvas,
+            snapshotData,
+            theme,
+            options,
+          );
         }
         if (target === "spectrum") {
           return buildFastSpectrumCanvas(

@@ -120,11 +120,15 @@ describe("standalone waterfall fast snapshot", () => {
         call.args.length === 9 &&
         call.args[1] === 0 &&
         call.args[2] === 0 &&
-        call.args[5] === 0 &&
-        call.args[6] === 0 &&
+        call.args[5] >= 0 &&
+        call.args[6] >= 0 &&
         call.args[4] > 0,
     );
     expect(fullWidthHeaderCopy?.args[3]).toBe(sourceWaterfallCanvas.width);
+    const [, , , headerWidth, headerHeight, , , drawnWidth, drawnHeight] =
+      fullWidthHeaderCopy!.args;
+    expect(Math.abs(drawnHeight - headerHeight * drawnWidth / headerWidth))
+      .toBeLessThanOrEqual(1);
     const waterfallPlotTop = dbMaxLabel?.args[2] ?? 0;
     const sourcePlotHeight =
       sourceWaterfallCanvas.height - waterfallPlotTop;
@@ -315,8 +319,8 @@ describe("standalone waterfall fast snapshot", () => {
             call.args.length === 9 &&
             call.args[1] === 0 &&
             call.args[2] === 0 &&
-            call.args[5] === 0 &&
-            call.args[6] === 0 &&
+            call.args[5] >= 0 &&
+            call.args[6] >= 0 &&
             call.args[4] > 0 &&
             call.args[3] === sourceWaterfallCanvas?.width,
         ),
