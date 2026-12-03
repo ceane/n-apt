@@ -132,6 +132,16 @@ export const makeFrame = async (
     : rawSpectrumPayload instanceof Uint8Array
       ? rawSpectrumPayload
       : undefined;
+  const rawDemodPayload = message.demodIqData ?? message.demod_iq_data;
+  const demodIqData = typeof rawDemodPayload === "string"
+    ? await decryptPayloadBytes(aesKey, rawDemodPayload)
+    : rawDemodPayload instanceof Uint8Array
+      ? rawDemodPayload
+      : undefined;
+  const rawEncoding = message.iqSampleEncoding ?? message.iq_sample_encoding;
+  const iqSampleEncoding = rawEncoding && typeof rawEncoding === "object"
+    ? rawEncoding as IqRawFrameV2["iq_sample_encoding"]
+    : undefined;
   const rawCorrection = message.spectrumPpmCorrection ?? message.spectrum_ppm_correction;
   const correction = rawCorrection && typeof rawCorrection === "object"
     ? rawCorrection as Record<string, unknown>
@@ -182,6 +192,8 @@ export const makeFrame = async (
     is_tx_preview: message.isTxPreview === true ? true : undefined,
     iq_data: iqData,
     ...(spectrumIqData ? { spectrum_iq_data: spectrumIqData } : {}),
+    ...(demodIqData ? { demod_iq_data: demodIqData } : {}),
+    ...(iqSampleEncoding ? { iq_sample_encoding: iqSampleEncoding } : {}),
     ...(spectrumPpmCorrection
       ? {
           spectrum_ppm_correction: {
@@ -204,6 +216,8 @@ export const makeFrame = async (
     sampleRateHz: sampleRateHz ?? 0,
     iqData,
     ...(spectrumIqData ? { spectrumIqData } : {}),
+    ...(demodIqData ? { demodIqData } : {}),
+    ...(iqSampleEncoding ? { iqSampleEncoding } : {}),
     ...(spectrumPpmCorrection ? { spectrumPpmCorrection } : {}),
     frame,
   };

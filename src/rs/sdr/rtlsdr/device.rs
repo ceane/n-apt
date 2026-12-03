@@ -1182,6 +1182,7 @@ impl SdrDevice for RtlSdrDevice {
 
     Ok(crate::signal_port::fft::types::RawSamples {
       data,
+      sample_encoding: Default::default(),
       sample_rate: self.get_sample_rate(),
       spectrum_iq_data,
       spectrum_ppm_correction,

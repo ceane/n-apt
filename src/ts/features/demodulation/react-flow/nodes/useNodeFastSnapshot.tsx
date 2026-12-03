@@ -7,6 +7,7 @@ import {
 } from "@n-apt/capture/public/useSnapshot";
 import type { SnapshotData } from "@n-apt/spectrum/public/FFTCanvas";
 import type { DemodNodeDataPatch } from "@n-apt/demodulation/react-flow/nodes/usePersistDemodNodeData";
+import type { SnapshotMetadata } from "@n-apt/types/captureMetadata";
 
 interface FrequencyRange {
   min: number;
@@ -27,6 +28,8 @@ interface NodeFastSnapshotOptions {
   fastSnapshotShowStats?: boolean;
   disabled?: boolean;
   showStatsToggle?: boolean;
+  imageOnly?: boolean;
+  snapshotMetadata?: SnapshotMetadata;
   captureCanvasRef?: React.RefObject<HTMLCanvasElement | null>;
   getCaptureCanvas?: () => HTMLCanvasElement | null;
   persistNodeData: (patch: DemodNodeDataPatch) => void;
@@ -138,6 +141,7 @@ export const useNodeFastSnapshot = (options: NodeFastSnapshotOptions) => {
       {
         showStats,
         sourceName: current.sourceName,
+        metadata: current.snapshotMetadata,
         fftSize: current.fftSize,
         spectrogramType: current.spectrogramType,
         waterfallScaleUnit: current.waterfallScaleUnit,
@@ -169,6 +173,7 @@ export const useNodeFastSnapshot = (options: NodeFastSnapshotOptions) => {
       {
         showStats,
         sourceName: current.sourceName,
+        metadata: current.snapshotMetadata,
         fftSize: current.fftSize,
         spectrogramType: current.spectrogramType,
         waterfallScaleUnit: current.waterfallScaleUnit,
@@ -194,6 +199,7 @@ export const useNodeFastSnapshot = (options: NodeFastSnapshotOptions) => {
       videoFormat={supportedVideoFormat}
       showStats={showStats}
       showStatsToggle={options.showStatsToggle}
+      imageOnly={options.imageOnly}
       onShowStatsChange={handleShowStatsChange}
       onImage={takeImage}
       onVideo={startVideo}

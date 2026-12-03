@@ -37,6 +37,9 @@ pub struct ProcessedFrame {
   pub power_scale: PowerScale,
   pub sample_rate: u32,
   pub raw_iq: Vec<u8>,
+  /// Optional exact high-precision source bytes. `raw_iq` stays U8 for display.
+  pub demod_iq_data: Option<Vec<u8>>,
+  pub iq_sample_encoding: Option<crate::signal_port::fft::types::IqSampleEncoding>,
   /// Untouched RTL-SDR samples reserved for the frontend's WGSL FFT stage.
   pub spectrum_iq_data: Option<Vec<u8>>,
   pub spectrum_ppm_correction:
@@ -339,7 +342,14 @@ impl AcquisitionWorker {
 
       let mut center_frequency = processor.get_center_frequency();
       let mut frame_sample_rate = sample_rate;
-      let (waveform, raw_iq, spectrum_iq_data, spectrum_ppm_correction) =
+      let (
+        waveform,
+        raw_iq,
+        demod_iq_data,
+        iq_sample_encoding,
+        spectrum_iq_data,
+        spectrum_ppm_correction,
+      ) =
         if streaming_mock_tx_monitor {
         let tx_signal = crate::safety::TX_SIGNAL.lock().unwrap().clone();
         let tx_power_dbm = *crate::safety::TX_POWER_DBM.lock().unwrap();
@@ -390,7 +400,7 @@ impl AcquisitionWorker {
           &tx_iq_power_model,
           &shared_state.mock_tx_phase_accumulator,
         );
-        (Vec::new(), raw_iq, None, None)
+        (Vec::new(), raw_iq, None, None, None, None)
       } else {
         let force_noise = shared_state
           .force_noise
@@ -408,7 +418,19 @@ impl AcquisitionWorker {
         let spectrum_ppm_correction = spectrum_iq_data
           .as_ref()
           .and(processor.frame.last_frame_spectrum_ppm_correction);
-        (waveform, contiguous_iq, spectrum_iq_data, spectrum_ppm_correction)
+        let demod_iq_data = (!processor.frame.last_frame_demod_iq.is_empty())
+          .then(|| processor.frame.last_frame_demod_iq.clone());
+        let iq_sample_encoding = demod_iq_data
+          .as_ref()
+          .map(|_| processor.frame.last_frame_iq_encoding.clone());
+        (
+          waveform,
+          contiguous_iq,
+          demod_iq_data,
+          iq_sample_encoding,
+          spectrum_iq_data,
+          spectrum_ppm_correction,
+        )
       };
 
       metrics.increment(crate::performance::CounterKind::FramesProduced, 1);
@@ -418,7 +440,7 @@ impl AcquisitionWorker {
       );
       metrics.increment(
         crate::performance::CounterKind::Bytes,
-        raw_iq.len() as u64,
+        (raw_iq.len() + demod_iq_data.as_ref().map_or(0, Vec::len)) as u64,
       );
       Ok(ProcessedFrame {
         source_id: captured_source_id,
@@ -430,6 +452,8 @@ impl AcquisitionWorker {
         power_scale,
         sample_rate: frame_sample_rate,
         raw_iq,
+        demod_iq_data,
+        iq_sample_encoding,
         spectrum_iq_data,
         spectrum_ppm_correction,
         target_fps: processor.display_frame_rate,
@@ -550,6 +574,8 @@ mod tests {
       power_scale: PowerScale::DBm,
       sample_rate: 2_400_000,
       raw_iq: vec![128, 128, 129, 127],
+      demod_iq_data: None,
+      iq_sample_encoding: None,
       spectrum_iq_data: None,
       spectrum_ppm_correction: None,
       target_fps: 30,

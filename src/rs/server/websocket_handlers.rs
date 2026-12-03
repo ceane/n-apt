@@ -45,12 +45,12 @@ use crate::signal_port::ifft::complex_baseband::canonical_complex_baseband_signa
 const MOCK_TX_SOURCE_ID: &str = "mock-tx";
 const MOCK_TX_MIN_MONITOR_SAMPLE_RATE_HZ: u32 = 3_200_000;
 const WS_MAX_MESSAGE_BYTES: usize = 64 * 1024;
-// A maximum-size RX frame is 262,144 complex samples = 524,288 interleaved
-// I/Q bytes. The multiplexed stream envelope encrypts and base64-encodes that
-// payload, producing roughly 700 KiB of JSON. Keep control messages bounded,
-// but size the WebSocket frame/write limits for the documented FFT ceiling.
-const WS_MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
-const WS_MAX_WRITE_BUFFER_BYTES: usize = 2 * 1024 * 1024;
+// A maximum-size RX frame is 262,144 complex samples. High-depth managed
+// streams send both the U8 display view and native-depth demodulation bytes;
+// encrypted/base64 JSON can therefore exceed 2 MiB. Keep control messages
+// bounded while leaving room for the documented FFT ceiling at 16 bits.
+const WS_MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
+const WS_MAX_WRITE_BUFFER_BYTES: usize = 4 * 1024 * 1024;
 
 fn harden_websocket(ws: WebSocketUpgrade) -> WebSocketUpgrade {
   ws.max_message_size(WS_MAX_MESSAGE_BYTES)
@@ -58,9 +58,9 @@ fn harden_websocket(ws: WebSocketUpgrade) -> WebSocketUpgrade {
     .max_write_buffer_size(WS_MAX_WRITE_BUFFER_BYTES)
 }
 
-/// Cache kind for `ENCODED_FRAME_CACHE` entries: 1..=4 are v2 binary wire
-/// payloads by `IqFrameStatus`, 5 is managed JSON IQ, and 6 is its raw GPU
-/// spectrum sibling.
+/// Cache kind for `ENCODED_FRAME_CACHE` entries: 1..=4 are binary wire
+/// payloads by `IqFrameStatus`, 5 is managed JSON IQ, 6 is its raw GPU
+/// spectrum sibling, and 7 is high-precision demodulation IQ.
 type EncodedFrameCacheKey = (u8, String, u64, u64, u64);
 
 /// Every subscriber of the same frame shares one encryption result.
@@ -80,6 +80,7 @@ const ENCODED_FRAME_CACHE_TTL: std::time::Duration =
   std::time::Duration::from_secs(2);
 const ENCODED_FRAME_KIND_JSON: u8 = 5;
 const ENCODED_FRAME_KIND_SPECTRUM_JSON: u8 = 6;
+const ENCODED_FRAME_KIND_DEMOD_IQ_JSON: u8 = 7;
 
 fn cached_encoded_frame(
   key: EncodedFrameCacheKey,
@@ -433,6 +434,8 @@ pub(crate) fn build_tx_monitor_frame_from_iq(
     sample_rate: Some(sample_rate),
     power_scale: Some(PowerScale::DBm),
     iq_data,
+    demod_iq_data: Vec::new(),
+    iq_sample_encoding: None,
     is_tx_monitor: true,
     is_tx_preview: is_tx_preview.then_some(true),
   }
@@ -1039,6 +1042,30 @@ pub fn stream_event_json(
         })
         .transpose()
         .map_err(|_| "Raw spectrum IQ data encryption failed".to_string())?;
+      let encoded_demod_iq = frame
+        .demod_iq_data
+        .as_ref()
+        .map(|demod_iq| {
+          let demod_cache_key: EncodedFrameCacheKey = (
+            ENCODED_FRAME_KIND_DEMOD_IQ_JSON,
+            frame.key.source_id.clone(),
+            frame.stream_epoch,
+            frame.sequence,
+            frame.timestamp as u64,
+          );
+          cached_encoded_frame(demod_cache_key, || {
+            let encrypted =
+              crate::crypto::encrypt_payload_binary(enc_key, demod_iq)
+                .map_err(|_| ())?;
+            Ok(
+              base64::engine::general_purpose::STANDARD
+                .encode(encrypted)
+                .into_bytes(),
+            )
+          })
+        })
+        .transpose()
+        .map_err(|_| "High-precision demodulation IQ encryption failed".to_string())?;
       let mut value =
         base(&frame.key, frame.stream_epoch, frame.options_revision);
       value["type"] = serde_json::json!("stream_frame");
@@ -1056,6 +1083,15 @@ pub fn stream_event_json(
         value["spectrumIqData"] = serde_json::Value::String(
           String::from_utf8_lossy(&encoded_spectrum_iq).into_owned(),
         );
+      }
+      if let Some(encoded_demod_iq) = encoded_demod_iq {
+        value["demodIqData"] = serde_json::Value::String(
+          String::from_utf8_lossy(&encoded_demod_iq).into_owned(),
+        );
+      }
+      if let Some(encoding) = &frame.iq_sample_encoding {
+        value["iqSampleEncoding"] = serde_json::to_value(encoding)
+          .map_err(|error| error.to_string())?;
       }
       if let Some(correction) = frame.spectrum_ppm_correction {
         value["spectrumPpmCorrection"] = serde_json::json!({
@@ -1946,6 +1982,115 @@ pub fn encode_encrypted_iq_frame_v2(
   Ok(payload)
 }
 
+/// Encode display IQ and exact native-depth IQ in a v3 source frame. V2 stays
+/// unchanged for U8 sources; v3 adds the encoding contract and separates the
+/// display prefix from the high-precision demodulation bytes after decryption.
+pub fn encode_encrypted_iq_frame_v3(
+  enc_key: &[u8; 32],
+  spectrum_data: &SpectrumData,
+  source_id: &str,
+  stream_epoch: u64,
+  sequence: u64,
+  frame_status: IqFrameStatus,
+) -> Result<Vec<u8>, ()> {
+  const FIXED_HEADER_LEN: usize = 60;
+  let sample_encoding = spectrum_data
+    .iq_sample_encoding
+    .as_ref()
+    .ok_or(())?;
+  let bytes_per_element = sample_encoding.bytes_per_element().ok_or(())?;
+  let component_bytes = bytes_per_element.checked_mul(2).ok_or(())?;
+  if !matches!(sample_encoding.bits_per_element, 8 | 10 | 12 | 16)
+    || sample_encoding.bits_per_element > sample_encoding.storage_bits_per_element
+    || sample_encoding.element_type != "integer"
+    || !matches!(sample_encoding.byte_order.as_str(), "little" | "big")
+    || !matches!(sample_encoding.bit_alignment.as_str(), "left" | "right")
+    || !spectrum_data.demod_iq_data.len().is_multiple_of(component_bytes)
+    || spectrum_data
+      .iq_data
+      .len()
+      .checked_mul(bytes_per_element)
+      != Some(spectrum_data.demod_iq_data.len())
+    || spectrum_data.iq_data.len() % 2 != 0
+  {
+    return Err(());
+  }
+
+  let source_bytes = source_id.as_bytes();
+  let source_len = u16::try_from(source_bytes.len()).map_err(|_| ())?;
+  let header_len = FIXED_HEADER_LEN
+    .checked_add(source_bytes.len())
+    .and_then(|length| u16::try_from(length).ok())
+    .ok_or(())?;
+  let display_len = u32::try_from(spectrum_data.iq_data.len()).map_err(|_| ())?;
+  let mut plaintext = Vec::with_capacity(
+    spectrum_data.iq_data.len() + spectrum_data.demod_iq_data.len(),
+  );
+  plaintext.extend_from_slice(&spectrum_data.iq_data);
+  plaintext.extend_from_slice(&spectrum_data.demod_iq_data);
+  let encrypted_iq =
+    crypto::encrypt_payload_binary(enc_key, &plaintext).map_err(|_| {
+      error!("High-precision I/Q data encryption failed");
+    })?;
+
+  let mut payload = Vec::with_capacity(header_len as usize + encrypted_iq.len());
+  payload.extend_from_slice(b"NAPT");
+  payload.push(3);
+  payload.push(u8::from(spectrum_data.is_mock_apt));
+  payload.extend_from_slice(&header_len.to_le_bytes());
+  payload.extend_from_slice(&source_len.to_le_bytes());
+  payload.push(frame_status as u8);
+  payload.push(0); // Freshness flag; zero means fresh.
+  payload.push(sample_encoding.bits_per_element);
+  payload.push(sample_encoding.storage_bits_per_element);
+  let encoding_flags = u8::from(sample_encoding.signed)
+    | (u8::from(sample_encoding.byte_order == "big") << 1)
+    | (u8::from(sample_encoding.bit_alignment == "left") << 2);
+  payload.push(encoding_flags);
+  payload.push(0); // Reserved for future encoding metadata.
+  payload.extend_from_slice(&stream_epoch.to_le_bytes());
+  payload.extend_from_slice(&sequence.to_le_bytes());
+  payload.extend_from_slice(&(spectrum_data.timestamp as u64).to_le_bytes());
+  payload.extend_from_slice(
+    &(spectrum_data.center_frequency_hz.unwrap_or(0) as u64).to_le_bytes(),
+  );
+  payload.extend_from_slice(&1u32.to_le_bytes());
+  payload.extend_from_slice(&spectrum_data.sample_rate.unwrap_or(0).to_le_bytes());
+  payload.extend_from_slice(&display_len.to_le_bytes());
+  payload.extend_from_slice(source_bytes);
+  payload.extend_from_slice(&encrypted_iq);
+  Ok(payload)
+}
+
+fn encode_encrypted_iq_frame(
+  enc_key: &[u8; 32],
+  spectrum_data: &SpectrumData,
+  source_id: &str,
+  stream_epoch: u64,
+  sequence: u64,
+  frame_status: IqFrameStatus,
+) -> Result<Vec<u8>, ()> {
+  if !spectrum_data.demod_iq_data.is_empty() {
+    encode_encrypted_iq_frame_v3(
+      enc_key,
+      spectrum_data,
+      source_id,
+      stream_epoch,
+      sequence,
+      frame_status,
+    )
+  } else {
+    encode_encrypted_iq_frame_v2(
+      enc_key,
+      spectrum_data,
+      source_id,
+      stream_epoch,
+      sequence,
+      frame_status,
+    )
+  }
+}
+
 async fn send_encrypted_iq_frame(
   ws_sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
   enc_key: &[u8; 32],
@@ -1967,7 +2112,7 @@ async fn send_encrypted_iq_frame(
       spectrum_data.timestamp as u64,
     );
     cached_encoded_frame(cache_key, || {
-      encode_encrypted_iq_frame_v2(
+      encode_encrypted_iq_frame(
         enc_key,
         spectrum_data,
         &spectrum_data.source_id,
@@ -3365,6 +3510,8 @@ mod tests {
           center_frequency_hz: Some(137_500_000),
           sample_rate_hz: 3_200_000,
           iq_data: Arc::new(vec![0; 16]),
+          demod_iq_data: None,
+          iq_sample_encoding: None,
           spectrum_iq_data: None,
           spectrum_ppm_correction: None,
           is_tx_preview: false,
@@ -4714,6 +4861,8 @@ mod tests {
       sample_rate: Some(2_400_000),
       power_scale: None,
       iq_data: vec![128, 129, 127, 126],
+      demod_iq_data: Vec::new(),
+      iq_sample_encoding: None,
       is_tx_monitor: false,
       is_tx_preview: Some(true),
     };
@@ -4753,6 +4902,8 @@ mod tests {
         center_frequency_hz: Some(1_600_000),
         sample_rate_hz: 3_200_000,
         iq_data: Arc::new(vec![128; 262_144 * 2]),
+        demod_iq_data: None,
+        iq_sample_encoding: None,
         spectrum_iq_data: Some(Arc::new(vec![127; 262_144 * 2 + 2])),
         spectrum_ppm_correction: Some(
           crate::signal_port::fft::types::PpmSpectrumCorrection {
@@ -4789,6 +4940,8 @@ mod tests {
         center_frequency_hz: Some(1_618_000),
         sample_rate_hz: 3_200_000,
         iq_data: Arc::new(vec![20, 21, 22, 23]),
+        demod_iq_data: None,
+        iq_sample_encoding: None,
         spectrum_iq_data: Some(Arc::new(raw_spectrum_iq.clone())),
         spectrum_ppm_correction: Some(
           crate::signal_port::fft::types::PpmSpectrumCorrection {
@@ -4848,6 +5001,8 @@ mod tests {
         sample_rate: Some(3_200_000),
         power_scale: None,
         iq_data: vec![128, 128],
+        demod_iq_data: Vec::new(),
+        iq_sample_encoding: None,
         is_tx_monitor: false,
         is_tx_preview: None,
       })

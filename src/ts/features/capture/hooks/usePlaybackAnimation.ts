@@ -1,6 +1,6 @@
 import { useEffect, useRef, useCallback } from "react";
 import type { LiveFrameData } from "@n-apt/consts/schemas/websocket";
-import { BYTES_PER_IQ_SAMPLE } from "@n-apt/math/signalData";
+import { getIqComponentStorageBytes } from "@n-apt/math/iqSamples";
 
 interface UsePlaybackAnimationProps {
   hasStitchedData: boolean;
@@ -41,6 +41,7 @@ export function getIqFrameAtOffset(
   byteOffset: number,
   initialFftSize: number,
   updates: PlaybackFrameUpdate[],
+  bytesPerComplexSample = 2,
 ): { data: Uint8Array; nextOffset: number; fftSize: number } | null {
   let fftSize = initialFftSize;
   for (const update of updates) {
@@ -48,8 +49,12 @@ export function getIqFrameAtOffset(
     const patchedSize = Number(update.patch?.fft_size);
     if (Number.isInteger(patchedSize) && patchedSize > 0) fftSize = patchedSize;
   }
-  const byteLength = fftSize * BYTES_PER_IQ_SAMPLE.u8;
-  if (!Number.isSafeInteger(byteLength) || byteLength <= 0 || byteOffset + byteLength > iq.length) {
+  const byteLength = fftSize * bytesPerComplexSample;
+  if (
+    !Number.isSafeInteger(byteLength) ||
+    byteLength <= 0 ||
+    byteOffset + byteLength > iq.length
+  ) {
     return null;
   }
   return {
@@ -80,6 +85,7 @@ export const usePlaybackAnimation = ({
 
   // Cached per-channel derived values — avoids recomputing on every rAF tick
   const cachedIqRef = useRef<Uint8Array | null>(null);
+  const cachedDemodIqRef = useRef<Uint8Array | null>(null);
   const cachedChannelIdRef = useRef<any>(null); // identity check for channel object
   const playbackMetadataRef = useRef<Record<string, unknown> | null>(null);
   const frameUpdateIndexRef = useRef(0);
@@ -89,6 +95,7 @@ export const usePlaybackAnimation = ({
       iqFrameOffsetRef.current = 0;
       lastFrameTimeRef.current = null;
       cachedIqRef.current = null;
+      cachedDemodIqRef.current = null;
       cachedChannelIdRef.current = null;
       playbackMetadataRef.current = null;
       frameUpdateIndexRef.current = 0;
@@ -102,7 +109,13 @@ export const usePlaybackAnimation = ({
       const channelData = allChannelsRef.current[activeChannel];
       if (!channelData) return;
 
-      const frameRate = channelData.frame_rate || 30;
+      const inferredIqFrameRate =
+        Number(channelData.sample_rate_hz) > 0 &&
+        Number(channelData.bins_per_frame || fftSize) > 0
+          ? Number(channelData.sample_rate_hz) /
+            Number(channelData.bins_per_frame || fftSize)
+          : 0;
+      const frameRate = channelData.frame_rate || inferredIqFrameRate || 30;
       const frameInterval = 1000 / frameRate;
 
       // Reset timer if we just started or resumed from pause
@@ -126,9 +139,15 @@ export const usePlaybackAnimation = ({
           frameUpdateIndexRef.current = 0;
           const iqData = channelData.iq_data || channelData.iq;
           if (iqData && iqData.length > 0) {
-            // Zero-copy when already Uint8Array (our worker now always provides this)
-            cachedIqRef.current =
+            const rawIq =
               iqData instanceof Uint8Array ? iqData : new Uint8Array(iqData);
+            const displayIq = channelData.display_iq_data;
+            cachedIqRef.current =
+              displayIq instanceof Uint8Array ? displayIq : rawIq;
+            cachedDemodIqRef.current =
+              displayIq instanceof Uint8Array && displayIq !== rawIq
+                ? rawIq
+                : null;
             const frameFftSize = channelData.bins_per_frame || fftSize || 2048;
             currentFftSizeRef.current = frameFftSize;
             iqFrameOffsetRef.current = 0;
@@ -136,15 +155,23 @@ export const usePlaybackAnimation = ({
             // Start each channel at the first complete captured frame.
           } else {
             cachedIqRef.current = null;
+            cachedDemodIqRef.current = null;
           }
         }
 
         const fullIq = cachedIqRef.current;
         if (fullIq) {
-          const updates = (channelData.frame_updates || []) as PlaybackFrameUpdate[];
+          const sampleEncoding = channelData.sample_encoding;
+          const rawIq = cachedDemodIqRef.current;
+          const bytesPerDemodComplexSample = rawIq
+            ? getIqComponentStorageBytes(sampleEncoding) * 2
+            : 2;
+          const updates = (channelData.frame_updates ||
+            []) as PlaybackFrameUpdate[];
           while (
             frameUpdateIndexRef.current < updates.length &&
-            Number(updates[frameUpdateIndexRef.current].sample_offset) <= iqFrameOffsetRef.current
+            Number(updates[frameUpdateIndexRef.current].sample_offset) <=
+              iqFrameOffsetRef.current
           ) {
             const update = updates[frameUpdateIndexRef.current++];
             playbackMetadataRef.current = {
@@ -172,20 +199,44 @@ export const usePlaybackAnimation = ({
               fft_size: channelData.bins_per_frame || fftSize || 2048,
               fft_window: channelData.fft_window,
             };
-            currentFftSizeRef.current = channelData.bins_per_frame || fftSize || 2048;
+            currentFftSizeRef.current =
+              channelData.bins_per_frame || fftSize || 2048;
             while (
               frameUpdateIndexRef.current < updates.length &&
               Number(updates[frameUpdateIndexRef.current].sample_offset) <= 0
             ) {
               const update = updates[frameUpdateIndexRef.current++];
-              playbackMetadataRef.current = { ...playbackMetadataRef.current, ...update.patch };
+              playbackMetadataRef.current = {
+                ...playbackMetadataRef.current,
+                ...update.patch,
+              };
               const patchedFftSize = Number(update.patch?.fft_size);
               if (Number.isInteger(patchedFftSize) && patchedFftSize > 0) {
                 currentFftSizeRef.current = patchedFftSize;
               }
             }
-            frame = getIqFrameAtOffset(fullIq, 0, currentFftSizeRef.current, updates);
+            frame = getIqFrameAtOffset(
+              fullIq,
+              0,
+              currentFftSizeRef.current,
+              updates,
+            );
           }
+
+          const displayFrameStartByteOffset = frame
+            ? frame.nextOffset - frame.data.byteLength
+            : 0;
+          const demodFrame =
+            rawIq && frame
+              ? getIqFrameAtOffset(
+                  rawIq,
+                  (displayFrameStartByteOffset / 2) *
+                    bytesPerDemodComplexSample,
+                  frame.fftSize,
+                  [],
+                  bytesPerDemodComplexSample,
+                )
+              : null;
 
           const chunk = frame?.data;
           if (frame) {
@@ -193,16 +244,17 @@ export const usePlaybackAnimation = ({
             iqFrameOffsetRef.current = frame.nextOffset;
           }
 
-          if (chunk && chunk.length >= 2) {
+          if (frame && chunk && chunk.length >= 2) {
             const playbackMetadata = playbackMetadataRef.current || {};
             const capturedTimestamp = getIqFrameTimestampAtOffset(
               updates,
-              iqFrameOffsetRef.current - chunk.byteLength,
+              frame.nextOffset - frame.data.byteLength,
             );
             fftCanvasDataRef.current = {
               type: "spectrum",
               center_frequency_hz: Number(
-                playbackMetadata.center_frequency_hz ?? channelData.center_freq_hz,
+                playbackMetadata.center_frequency_hz ??
+                  channelData.center_freq_hz,
               ),
               sample_rate: Number(
                 playbackMetadata.sample_rate_hz ?? channelData.sample_rate_hz,
@@ -210,6 +262,12 @@ export const usePlaybackAnimation = ({
               timestamp: capturedTimestamp ?? timestamp,
               data_type: "iq_raw",
               iq_data: chunk,
+              ...(demodFrame
+                ? {
+                    demod_iq_data: demodFrame.data,
+                    iq_sample_encoding: sampleEncoding,
+                  }
+                : {}),
             };
             onFrameEmitted?.();
           }

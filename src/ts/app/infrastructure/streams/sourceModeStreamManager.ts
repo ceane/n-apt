@@ -74,6 +74,8 @@ export type StreamFrame = {
   sampleRateHz: number;
   iqData: Uint8Array;
   spectrumIqData?: Uint8Array;
+  demodIqData?: Uint8Array;
+  iqSampleEncoding?: IqRawFrameV2["iq_sample_encoding"];
   spectrumPpmCorrection?: {
     correctionHz: number;
     inputPerOutput: number;

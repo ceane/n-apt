@@ -228,6 +228,7 @@ export interface FastSnapshotControlProps {
   videoFormat: SnapshotVideoFormat | null;
   showStats: boolean;
   showStatsToggle?: boolean;
+  imageOnly?: boolean;
   onShowStatsChange: (show: boolean) => void;
   fastSnapshotMode?: 0 | 1 | 2;
   onFastSnapshotModeChange?: (mode?: 0 | 1 | 2) => void;
@@ -259,6 +260,7 @@ export const FastSnapshotControl: React.FC<FastSnapshotControlProps> = ({
   videoFormat,
   showStats,
   showStatsToggle = true,
+  imageOnly = false,
   onShowStatsChange,
   fastSnapshotMode,
   onFastSnapshotModeChange,
@@ -288,15 +290,19 @@ export const FastSnapshotControl: React.FC<FastSnapshotControlProps> = ({
       >
         Image
       </FastSnapshotModeButton>
-      <FastSnapshotDivider />
-      <FastSnapshotModeButton
-        type="button"
-        disabled={disabled || !videoFormat}
-        onClick={onVideo}
-        title={videoFormat ? `Video (.${videoFormat})` : "Video"}
-      >
-        Video
-      </FastSnapshotModeButton>
+      {!imageOnly && (
+        <>
+          <FastSnapshotDivider />
+          <FastSnapshotModeButton
+            type="button"
+            disabled={disabled || !videoFormat}
+            onClick={onVideo}
+            title={videoFormat ? `Video (.${videoFormat})` : "Video"}
+          >
+            Video
+          </FastSnapshotModeButton>
+        </>
+      )}
       {showStatsToggle && (
         <>
           <FastSnapshotDivider />

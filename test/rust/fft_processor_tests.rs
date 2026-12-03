@@ -338,6 +338,7 @@ mod tests {
     let mut processor = FFTProcessor::with_config(config);
     let samples = RawSamples {
       data: vec![128u8; 2048],
+      sample_encoding: Default::default(),
       sample_rate: 32000,
       spectrum_iq_data: None,
       spectrum_ppm_correction: None,
@@ -380,6 +381,7 @@ mod tests {
 
     let samples = RawSamples {
       data,
+      sample_encoding: Default::default(),
       sample_rate: 32000,
       spectrum_iq_data: None,
       spectrum_ppm_correction: None,
@@ -412,6 +414,7 @@ mod tests {
     let mut processor = FFTProcessor::with_config(config);
     let samples = RawSamples {
       data: vec![128u8; 2048],
+      sample_encoding: Default::default(),
       sample_rate: 32000,
       spectrum_iq_data: None,
       spectrum_ppm_correction: None,
@@ -449,6 +452,7 @@ mod tests {
       let mut processor = FFTProcessor::with_config(config);
       let samples = RawSamples {
         data: vec![128u8; 512],
+        sample_encoding: Default::default(),
         sample_rate: 32000,
         spectrum_iq_data: None,
         spectrum_ppm_correction: None,
@@ -488,6 +492,7 @@ mod tests {
 
     let samples = RawSamples {
       data,
+      sample_encoding: Default::default(),
       sample_rate: 32000,
       spectrum_iq_data: None,
       spectrum_ppm_correction: None,
@@ -558,6 +563,7 @@ mod tests {
     // Process should work with new size
     let samples = RawSamples {
       data: vec![128u8; 1024],
+      sample_encoding: Default::default(),
       sample_rate: 32000,
       spectrum_iq_data: None,
       spectrum_ppm_correction: None,
@@ -593,6 +599,7 @@ mod tests {
 
     let samples = RawSamples {
       data: vec![128u8; 1024],
+      sample_encoding: Default::default(),
       sample_rate: 32000,
       spectrum_iq_data: None,
       spectrum_ppm_correction: None,

@@ -1,4 +1,179 @@
 use crate::consts::fft::{NUM_SAMPLES, SAMPLE_RATE};
+use serde::{Deserialize, Serialize};
+
+/// Describes the encoding of one interleaved I/Q component in raw sample bytes.
+/// Storage stays byte-oriented on the stream; this metadata is the contract
+/// that lets a device backend preserve its native ADC precision.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IqSampleEncoding {
+  pub element_type: String,
+  pub bits_per_element: u8,
+  pub storage_bits_per_element: u8,
+  pub signed: bool,
+  pub byte_order: String,
+  pub bit_alignment: String,
+  pub normalization: String,
+}
+
+impl Default for IqSampleEncoding {
+  fn default() -> Self {
+    Self {
+      element_type: "integer".to_string(),
+      bits_per_element: 8,
+      storage_bits_per_element: 8,
+      signed: false,
+      byte_order: "little".to_string(),
+      bit_alignment: "right".to_string(),
+      normalization: "(value - 128) / 128".to_string(),
+    }
+  }
+}
+
+impl IqSampleEncoding {
+  pub fn bytes_per_element(&self) -> Option<usize> {
+    match self.storage_bits_per_element {
+      8 => Some(1),
+      16 => Some(2),
+      _ => None,
+    }
+  }
+
+  /// Convert one component to normalized [-1, 1) floating point. Integer
+  /// 10/12-bit sources are represented in a 16-bit container and may be
+  /// right- or left-aligned within it.
+  pub fn decode_component(&self, bytes: &[u8]) -> Option<f32> {
+    let storage_bits = self.storage_bits_per_element;
+    let bits = self.bits_per_element;
+    let bytes_per_element = self.bytes_per_element()?;
+    if bits == 0 || bits > storage_bits || bytes.len() < bytes_per_element {
+      return None;
+    }
+    if !matches!(self.bit_alignment.as_str(), "right" | "left")
+      || !matches!(self.byte_order.as_str(), "little" | "big")
+    {
+      return None;
+    }
+
+    let mut raw = if storage_bits == 8 {
+      u16::from(bytes[0])
+    } else if self.byte_order == "little" {
+      u16::from_le_bytes([bytes[0], bytes[1]])
+    } else {
+      u16::from_be_bytes([bytes[0], bytes[1]])
+    };
+    if self.bit_alignment == "left" {
+      raw >>= storage_bits - bits;
+    }
+    let mask = (1u32 << bits) - 1;
+    let raw = u32::from(raw) & mask;
+    let midpoint = 1i32 << (bits - 1);
+    let value = if self.signed {
+      let raw = raw as i32;
+      if raw & midpoint != 0 { raw - (1i32 << bits) } else { raw }
+    } else {
+      raw as i32 - midpoint
+    };
+    Some(value as f32 / midpoint as f32)
+  }
+
+  pub fn decode_iq(&self, data: &[u8]) -> anyhow::Result<Vec<rustfft::num_complex::Complex<f32>>> {
+    let bytes_per_element = self
+      .bytes_per_element()
+      .ok_or_else(|| anyhow::anyhow!("Unsupported IQ storage width"))?;
+    let sample_bytes = bytes_per_element * 2;
+    if data.len() % sample_bytes != 0 {
+      anyhow::bail!("IQ payload is not aligned to the declared component width");
+    }
+    let mut output = Vec::with_capacity(data.len() / sample_bytes);
+    for pair in data.chunks_exact(sample_bytes) {
+      let i = self.decode_component(&pair[..bytes_per_element])
+        .ok_or_else(|| anyhow::anyhow!("Invalid I component encoding"))?;
+      let q = self.decode_component(&pair[bytes_per_element..])
+        .ok_or_else(|| anyhow::anyhow!("Invalid Q component encoding"))?;
+      output.push(rustfft::num_complex::Complex::new(i, q));
+    }
+    Ok(output)
+  }
+
+  pub fn encode_iq(
+    &self,
+    samples: &[rustfft::num_complex::Complex<f32>],
+  ) -> anyhow::Result<Vec<u8>> {
+    let bytes_per_element = self
+      .bytes_per_element()
+      .ok_or_else(|| anyhow::anyhow!("Unsupported IQ storage width"))?;
+    let bits = self.bits_per_element;
+    let storage_bits = self.storage_bits_per_element;
+    if bits == 0
+      || bits > storage_bits
+      || !matches!(self.byte_order.as_str(), "little" | "big")
+      || !matches!(self.bit_alignment.as_str(), "right" | "left")
+    {
+      anyhow::bail!("Invalid IQ component precision");
+    }
+    let midpoint = 1i32 << (bits - 1);
+    let mask = (1u32 << bits) - 1;
+    let mut output = Vec::with_capacity(samples.len() * bytes_per_element * 2);
+    for sample in samples {
+      for value in [sample.re, sample.im] {
+        let value = value.clamp(-1.0, 1.0 - (1.0 / midpoint as f32));
+        let quantized = if self.signed {
+          (value * midpoint as f32)
+            .round()
+            .clamp(-(midpoint as f32), (midpoint - 1) as f32) as i32
+        } else {
+          ((value * midpoint as f32) + midpoint as f32)
+            .round()
+            .clamp(0.0, mask as f32) as i32
+        };
+        let mut raw = (quantized as u32) & mask;
+        if self.bit_alignment == "left" {
+          raw <<= storage_bits - bits;
+        }
+        if bytes_per_element == 1 {
+          output.push(raw as u8);
+        } else {
+          let raw = raw as u16;
+          let encoded = if self.byte_order == "big" {
+            raw.to_be_bytes()
+          } else {
+            raw.to_le_bytes()
+          };
+          output.extend_from_slice(&encoded);
+        }
+      }
+    }
+    Ok(output)
+  }
+
+  /// Produce the U8 view consumed by the existing visualizer. The exact raw
+  /// bytes remain available separately to high-precision demodulators.
+  pub fn to_display_u8(&self, data: &[u8]) -> anyhow::Result<Vec<u8>> {
+    if *self == Self::default() {
+      return Ok(data.to_vec());
+    }
+    let bytes_per_element = self
+      .bytes_per_element()
+      .ok_or_else(|| anyhow::anyhow!("Unsupported IQ storage width"))?;
+    let sample_bytes = bytes_per_element * 2;
+    if data.len() % sample_bytes != 0 {
+      anyhow::bail!("IQ payload is not aligned to the declared component width");
+    }
+    let mut output = Vec::with_capacity(data.len() / bytes_per_element);
+    for pair in data.chunks_exact(sample_bytes) {
+      let i = self.decode_component(&pair[..bytes_per_element])
+        .ok_or_else(|| anyhow::anyhow!("Invalid I component encoding"))?;
+      let q = self.decode_component(&pair[bytes_per_element..])
+        .ok_or_else(|| anyhow::anyhow!("Invalid Q component encoding"))?;
+      for value in [i, q] {
+        output.push((128.0 + value.clamp(-1.0, 127.0 / 128.0) * 128.0)
+          .round()
+          .clamp(0.0, 255.0) as u8);
+      }
+    }
+    Ok(output)
+  }
+}
 
 /// FFT processing result containing both waveform and waterfall data
 #[derive(Debug, Clone)]
@@ -126,6 +301,8 @@ pub struct PpmSpectrumCorrection {
 pub struct RawSamples {
   /// Raw IQ sample data
   pub data: Vec<u8>,
+  /// Encoding for each interleaved component in `data`.
+  pub sample_encoding: IqSampleEncoding,
   /// Sample rate used for capture
   pub sample_rate: u32,
   /// Optional untouched input span for a separate GPU spectrum correction.

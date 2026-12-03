@@ -46,9 +46,14 @@ export type CanvasPlaceholderState =
 
 interface CanvasPlaceholderProps {
   state: CanvasPlaceholderState;
+  tone?: "default" | "gray";
 }
 
-const PlaceholderOverlay = styled.div<{ $idle?: boolean; $topBar?: boolean }>`
+const PlaceholderOverlay = styled.div<{
+  $idle?: boolean;
+  $topBar?: boolean;
+  $tone?: "default" | "gray";
+}>`
   position: absolute;
   inset: 0;
   z-index: 1000;
@@ -57,19 +62,28 @@ const PlaceholderOverlay = styled.div<{ $idle?: boolean; $topBar?: boolean }>`
   justify-content: center;
   padding: 16px;
   pointer-events: none;
-  background: ${({ $idle, $topBar }) =>
+  background: ${({ $idle, $topBar, $tone }) =>
     $topBar
       ? "transparent"
+      : $tone === "gray"
+        ? $idle
+          ? "linear-gradient(180deg, rgba(125, 130, 138, 0.24), rgba(80, 84, 91, 0.38))"
+          : "linear-gradient(180deg, rgba(105, 110, 118, 0.68), rgba(68, 72, 79, 0.82))"
       : $idle
       ? "linear-gradient(180deg, rgba(12, 15, 20, 0.36), rgba(5, 7, 10, 0.54))"
       : "radial-gradient(circle at top, rgba(255, 255, 255, 0.04), transparent 55%), linear-gradient(180deg, rgba(8, 11, 18, 0.86), rgba(3, 5, 10, 0.96))"};
 `;
 
-const PlaceholderCard = styled.div<{ $animateSlam?: boolean }>`
+const PlaceholderCard = styled.div<{
+  $animateSlam?: boolean;
+  $tone?: "default" | "gray";
+}>`
   width: min(100%, 420px);
   border-radius: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(6, 9, 15, 0.9);
+  border: 1px solid ${({ $tone }) =>
+    $tone === "gray" ? "rgba(255, 255, 255, 0.32)" : "rgba(255, 255, 255, 0.12)"};
+  background: ${({ $tone }) =>
+    $tone === "gray" ? "rgba(113, 118, 126, 0.94)" : "rgba(6, 9, 15, 0.9)"};
   box-shadow: 0 16px 42px rgba(0, 0, 0, 0.35);
   color: rgba(244, 247, 252, 0.94);
   padding: 16px 18px;
@@ -145,6 +159,7 @@ const PlaceholderSource = styled.div`
 
 export const CanvasPlaceholder: React.FC<CanvasPlaceholderProps> = ({
   state,
+  tone = "default",
 }) => {
   const reduxContext = React.useContext(ReactReduxContext);
   const store = (reduxContext as any)?.store;
@@ -170,7 +185,9 @@ export const CanvasPlaceholder: React.FC<CanvasPlaceholderProps> = ({
   }, [isStandbyKind, shouldPageLoadAnimationRun, dispatch]);
 
   if (state.kind === "overlay-only") {
-    return <PlaceholderOverlay $idle role="status" aria-live="polite" />;
+    return (
+      <PlaceholderOverlay $idle $tone={tone} role="status" aria-live="polite" />
+    );
   }
 
   if (state.kind === "idle" || state.kind === "top-bar") {
@@ -179,6 +196,7 @@ export const CanvasPlaceholder: React.FC<CanvasPlaceholderProps> = ({
       <PlaceholderOverlay
         $idle
         $topBar={isTopBar}
+        $tone={tone}
         role="status"
         aria-live="polite"
         style={
@@ -192,6 +210,7 @@ export const CanvasPlaceholder: React.FC<CanvasPlaceholderProps> = ({
       >
         <PlaceholderCard
           $animateSlam={shouldAnimateSlam}
+          $tone={tone}
           style={
             isTopBar
               ? {
@@ -247,8 +266,8 @@ export const CanvasPlaceholder: React.FC<CanvasPlaceholderProps> = ({
 
   if (state.kind === "loading") {
     return (
-      <PlaceholderOverlay role="status" aria-live="polite">
-        <PlaceholderCard>
+      <PlaceholderOverlay $tone={tone} role="status" aria-live="polite">
+        <PlaceholderCard $tone={tone}>
           <PlaceholderTitle>
             <LoadingTitle>
               <span>{state.title || `Loading ${state.paneLabel}`}</span>
@@ -268,8 +287,8 @@ export const CanvasPlaceholder: React.FC<CanvasPlaceholderProps> = ({
 
   if (state.kind === "disconnected") {
     return (
-      <PlaceholderOverlay role="status" aria-live="polite">
-        <PlaceholderCard>
+      <PlaceholderOverlay $tone={tone} role="status" aria-live="polite">
+        <PlaceholderCard $tone={tone}>
           <PlaceholderKicker $error>Disconnected</PlaceholderKicker>
           <PlaceholderTitle $error>Device Disconnected</PlaceholderTitle>
           <PlaceholderSource>from {sourceLabel}</PlaceholderSource>
@@ -283,8 +302,8 @@ export const CanvasPlaceholder: React.FC<CanvasPlaceholderProps> = ({
   }
 
   return (
-    <PlaceholderOverlay role="alert" aria-live="assertive">
-      <PlaceholderCard>
+      <PlaceholderOverlay $tone={tone} role="alert" aria-live="assertive">
+      <PlaceholderCard $tone={tone}>
         <PlaceholderKicker $error>Error</PlaceholderKicker>
         <PlaceholderTitle $error>
           {state.kind === "error" && state.title

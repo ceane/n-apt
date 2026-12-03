@@ -36,6 +36,8 @@ fn arbitrary_spectrum_payload() -> impl Strategy<Value = SpectrumData> {
       power_scale: None,
       is_tx_monitor: false,
       iq_data: iq,
+      demod_iq_data: vec![],
+      iq_sample_encoding: None,
       is_tx_preview: Some(false),
     })
 }
@@ -58,6 +60,8 @@ fn arbitrary_stream_event() -> impl Strategy<Value = StreamEvent> {
         iq_data: std::sync::Arc::new(iq),
         spectrum_iq_data: None,
         spectrum_ppm_correction: None,
+        demod_iq_data: None,
+        iq_sample_encoding: None,
         is_tx_preview: false,
       })
     })

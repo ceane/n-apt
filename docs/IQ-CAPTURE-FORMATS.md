@@ -1,6 +1,6 @@
 # I/Q capture file formats
 
-There is no industry standard IQ capture format, so the app writes its own three proprietary project formats. They all store unsigned 8-bit interleaved I/Q samples and capture metadata. The extensions describe intended use and packaging; they are not general interchange standards.
+There is no industry standard IQ capture format, so the app writes its own three proprietary project formats. They store interleaved I/Q samples and capture metadata. Current integer encodings support 8-, 10-, 12-, and 16-bit components; 10- and 12-bit values use a 16-bit container. The extensions describe intended use and packaging; they are not general interchange standards.
 
 | Extension | Intended use | Encryption | Recommendation |
 | --- | --- | --- | --- |
@@ -9,7 +9,7 @@ There is no industry standard IQ capture format, so the app writes its own three
 | `.wav` | Project I/Q carried in RIFF/WAVE | Unsupported | Compatibility option; not recommended |
 
 > [!NOTE]
-> `.wav` is not ordinary audio. The app stores I and Q as two 8-bit PCM channels and adds project metadata in a custom `nAPT` chunk. Generic audio tools may misread the samples or remove project metadata.
+> `.wav` is not ordinary audio. The app stores I and Q as the two sample channels and adds the encoding and capture metadata in a custom `nAPT` chunk. Generic audio tools may misread the samples or remove project metadata.
 
 ## At a glance
 
@@ -41,19 +41,20 @@ All formats store the raw samples as:
 I0, Q0, I1, Q1, I2, Q2, ...
 ```
 
-- Each value is an unsigned 8-bit integer.
-- Each complex I/Q sample uses two bytes.
-- The usual normalization is `(value - 128) / 127`.
+- Legacy files and current RTL-SDR/HackRF captures use unsigned 8-bit values.
+- Integer components support 8, 10, 12, or 16 significant bits. Ten- and 12-bit values use 16-bit storage; metadata declares signedness, byte order, and bit alignment.
+- Each complex I/Q sample uses two components, each stored in one or two bytes.
+- Unsigned values normalize as `(value - midpoint) / midpoint`; signed values use `value / midpoint`.
 - Metadata describes sample encoding, sample rates, frequency, FFT settings, device, duration, gain, PPM, and available channel information.
 
 ### Offset units
 
 V6 and V7 have two offset units. Keep them distinct:
 
-- **Chunk `sample_offset`:** complex samples, within a channel. One step is one I/Q pair, or two bytes.
+- **Chunk `sample_offset`:** complex samples, within a channel. One step is one I/Q pair; its byte length depends on the declared component storage width.
 - **Frame-update `sample_offset`:** bytes, within that channel's raw I/Q stream. It points to the first byte of the frame associated with the update.
 
-For example, two complex samples occupy four bytes. A single-channel chunk usually starts at sample offset `0`. Multichannel files store one chunk per channel. Frame updates carry a channel index; readers route them to the relevant channel for playback.
+For example, two complex samples occupy four bytes with 8-bit components and eight bytes with 16-bit components. A single-channel chunk usually starts at sample offset `0`. Multichannel files store one chunk per channel. Frame updates carry a channel index; readers route them to the relevant channel for playback.
 
 ## V6 `.iq` container
 
@@ -149,11 +150,11 @@ Channel entries describe the concatenated payload:
 
 The project `.wav` writer emits RIFF/WAVE with:
 
-- A PCM format chunk.
+- A PCM format chunk using the component storage width (8 or 16 bits).
 - A custom `nAPT` JSON metadata chunk containing channels and frame updates.
 - A `data` chunk for the first channel and project-specific `nIQ1`, `nIQ2`, and later chunks for additional channels.
 
-The WAV metadata version is currently 3. WAV captures are plaintext. Standard WAV tools may ignore extra channel chunks or remove the custom metadata. Use `.iq` for canonical project I/Q files.
+The WAV metadata version is currently 3. WAV captures are plaintext. Its custom metadata carries significant bit depth, signedness, byte order, and alignment. Standard WAV tools do not understand this project-specific I/Q interpretation and may ignore extra channel chunks or remove the metadata. Use `.iq` for canonical project I/Q files.
 
 ## Checksum and integrity trailer
 

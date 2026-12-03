@@ -2,6 +2,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use validator::Validate;
+pub use crate::signal_port::fft::types::IqSampleEncoding;
 
 fn deserialize_optional_integer_hz<'de, D>(
   deserializer: D,
@@ -454,6 +455,12 @@ pub struct SpectrumData {
   /// Raw I/Q data bytes (for dBm mode when data_type is "iq_raw")
   #[serde(skip_serializing_if = "Vec::is_empty")]
   pub iq_data: Vec<u8>,
+  /// Exact high-precision source bytes used by demodulators; `iq_data` stays U8.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub demod_iq_data: Vec<u8>,
+  /// Interpretation for `demod_iq_data`, paired to this frame's sequence.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub iq_sample_encoding: Option<IqSampleEncoding>,
 }
 
 fn is_zero_u64(value: &u64) -> bool {
@@ -475,6 +482,13 @@ pub struct IqFormat {
   pub element_type: String,
   pub layout: String,
   pub typed_array: String,
+  /// Active source encoding. Raw payloads remain byte arrays on the wire;
+  /// this metadata describes how to interpret each interleaved I/Q component.
+  #[serde(default)]
+  pub sample_encoding: IqSampleEncoding,
+  /// Precision levels this backend can emit without reducing sample depth.
+  #[serde(default)]
+  pub supported_bits_per_element: Vec<u8>,
 }
 
 impl Default for IqFormat {
@@ -483,6 +497,8 @@ impl Default for IqFormat {
       element_type: "u8".to_string(),
       layout: "interleaved_iq".to_string(),
       typed_array: "Uint8Array".to_string(),
+      sample_encoding: IqSampleEncoding::default(),
+      supported_bits_per_element: vec![8],
     }
   }
 }

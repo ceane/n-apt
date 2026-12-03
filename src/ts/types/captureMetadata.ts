@@ -108,4 +108,6 @@ export interface SnapshotMetadata {
   show_geolocation?: boolean;
   geolocation?: Partial<CaptureGeolocationMetadata>;
   location_label?: string | null;
+  custom_stats_only?: boolean;
+  custom_stats_lines?: string[];
 }

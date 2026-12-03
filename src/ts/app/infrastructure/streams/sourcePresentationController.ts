@@ -102,7 +102,7 @@ const extractFrameSourceId = (frame: IqRawFrameV2): string | null =>
   (typeof frame.source_id === "string" && frame.source_id.trim()) || null;
 
 const isValidLiveFrameIdentity = (frame: IqRawFrameV2): boolean =>
-  frame.protocol_version === 2 &&
+  (frame.protocol_version === 2 || frame.protocol_version === 3) &&
   !!extractFrameSourceId(frame) &&
   Number.isSafeInteger(frame.stream_epoch) &&
   frame.stream_epoch >= 0 &&

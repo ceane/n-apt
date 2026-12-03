@@ -9,6 +9,7 @@ import {
 import { useFilePlayback } from "@n-apt/spectrum/public/useFilePlayback";
 import { usePlaybackAnimation } from "@n-apt/capture/hooks/usePlaybackAnimation";
 import { buildPlaybackSeedFrame } from "@n-apt/app/infrastructure/io/playbackSeedFrame";
+import { filePlaybackChannelRef } from "@n-apt/app/infrastructure/io/filePlaybackData";
 import { fileFrameRuntime } from "@n-apt/app/infrastructure/visualization/frameRuntime";
 
 interface DemodFilePlaybackBridgeProps {
@@ -62,6 +63,42 @@ export const DemodFilePlaybackBridge: React.FC<
     .map((file) => file.id || file.name)
     .sort()
     .join("|")}:${stitchTrigger ?? "none"}:${activeChannel}`;
+  const fileKey = selectedFiles
+    .map((file) => `${file.id}:${file.name}`)
+    .sort()
+    .join("|");
+
+  useEffect(() => {
+    if (!hasStitchedData || selectedFiles.length === 0) {
+      filePlaybackChannelRef.current = null;
+      return;
+    }
+
+    const channel = allChannelsRef.current[activeChannel];
+    const iq = channel?.iq_data ?? channel?.iq;
+    if (!iq || (iq.length ?? 0) === 0) {
+      filePlaybackChannelRef.current = null;
+      return;
+    }
+
+    const fileName = selectedFiles[0].name;
+    const iqData = iq instanceof Uint8Array ? iq : new Uint8Array(iq);
+    filePlaybackChannelRef.current = {
+      key: `${fileKey}:${stitchTrigger ?? "none"}:${activeChannel}:${iqData.byteLength}`,
+      fileKey,
+      fileName,
+      channelIndex: activeChannel,
+      channelCount,
+      iqData,
+      sampleEncoding: channel.sample_encoding,
+      centerFrequencyHz: Number(channel.center_freq_hz) || 0,
+      sampleRateHz: Number(channel.sample_rate_hz) || 0,
+      fftSize: Number(channel.bins_per_frame) || undefined,
+      frameUpdates: Array.isArray(channel.frame_updates)
+        ? channel.frame_updates
+        : undefined,
+    };
+  }, [activeChannel, allChannelsRef, channelCount, fileKey, hasStitchedData, selectedFiles]);
   const seededPlaybackKeyRef = useRef<string | null>(null);
   if (!hasStitchedData) {
     playbackDataRef.current = null;
@@ -148,6 +185,7 @@ export const DemodFilePlaybackBridge: React.FC<
     if (nameKey === previousFileNamesRef.current) return;
     previousFileNamesRef.current = nameKey;
 
+    filePlaybackChannelRef.current = null;
     playbackDataRef.current = null;
     setChannelCount(0);
     setActiveChannel(0);
@@ -203,6 +241,7 @@ export const DemodFilePlaybackBridge: React.FC<
   useEffect(() => {
     return () => {
       playbackDataRef.current = null;
+      filePlaybackChannelRef.current = null;
       workerFileDataCache.current = [];
       workerFreqMap.current = [];
       workerMetadataMap.current = [];

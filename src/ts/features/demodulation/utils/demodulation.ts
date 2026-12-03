@@ -1,3 +1,10 @@
+import {
+  decodeIqToNormalizedFloat32,
+  getIqComponentStorageBytes,
+  readNormalizedIqComponent,
+  type IqSampleEncoding,
+} from "@n-apt/math/iqSamples";
+
 /** Mutable oscillator phase carried between streaming I/Q frames. */
 export interface ShiftState {
   phase: number;
@@ -18,8 +25,10 @@ export const shiftIqToBaseband = (
   sampleRateHz: number,
   frequencyOffsetHz: number,
   state: ShiftState = { phase: 0 },
+  encoding?: IqSampleEncoding,
 ): Float32Array => {
-  const samples = Math.floor(iqData.length / 2);
+  const componentBytes = getIqComponentStorageBytes(encoding);
+  const samples = Math.floor(iqData.length / (2 * componentBytes));
   const shifted = new Float32Array(samples * 2);
 
   if (!Number.isFinite(sampleRateHz) || sampleRateHz <= 0) {
@@ -28,11 +37,20 @@ export const shiftIqToBaseband = (
 
   const angularStep = (-2 * Math.PI * frequencyOffsetHz) / sampleRateHz;
 
+  if (frequencyOffsetHz === 0 && state.phase === 0) {
+    const componentCount = samples * 2;
+    const byteLength = componentCount * componentBytes;
+    return decodeIqToNormalizedFloat32(
+      iqData.subarray(0, byteLength),
+      encoding,
+    );
+  }
+
   for (let j = 0; j < samples; j++) {
     const cos = Math.cos(state.phase);
     const sin = Math.sin(state.phase);
-    const i = (iqData[j * 2] - 128) / 128;
-    const q = (iqData[j * 2 + 1] - 128) / 128;
+    const i = readNormalizedIqComponent(iqData, j * 2, encoding);
+    const q = readNormalizedIqComponent(iqData, j * 2 + 1, encoding);
 
     shifted[j * 2] = i * cos - q * sin;
     shifted[j * 2 + 1] = i * sin + q * cos;

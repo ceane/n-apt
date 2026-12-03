@@ -949,6 +949,7 @@ impl SdrDevice for HackRfDevice {
 
     Ok(crate::signal_port::fft::types::RawSamples {
       data: std::mem::take(&mut self.iq_buffer),
+      sample_encoding: Default::default(),
       sample_rate: self.sample_rate,
       spectrum_iq_data: None,
       spectrum_ppm_correction: None,

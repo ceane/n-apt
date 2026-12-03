@@ -15,7 +15,7 @@ use super::super::stream_manager::{
 use super::super::types::SpectrumData;
 use super::{
   active_source_id, broadcast_device_status, broadcast_source_status_for_id,
-  broadcast_source_switch_error, build_device_profile,
+  broadcast_source_switch_error, build_device_profile_with_iq_format,
   open_device_for_source_id, sync_shared_sample_rate, MOCK_TX_DISPLAY_NAME,
 };
 use crate::sdr::hotplug::HotplugState;
@@ -302,9 +302,15 @@ pub(crate) fn activate_source(
           }
 
           let next_device_profile = if source_id == "mock-tx" {
-            build_device_profile("mock_tx")
+            build_device_profile_with_iq_format(
+              "mock_tx",
+              processor.iq_format(),
+            )
           } else {
-            build_device_profile(processor.device_type())
+            build_device_profile_with_iq_format(
+              processor.device_type(),
+              processor.iq_format(),
+            )
           };
           let next_device_info = if source_id == "mock-tx" {
             MOCK_TX_DISPLAY_NAME.to_string()
@@ -445,7 +451,10 @@ fn restore_previous_source_after_failed_switch(
   shared_state.update_device_status(
     !processor.is_mock(),
     processor.get_device_info(),
-    build_device_profile(processor.device_type()),
+    build_device_profile_with_iq_format(
+      processor.device_type(),
+      processor.iq_format(),
+    ),
   );
   shared_state.set_tx_underrun_guard_status(
     processor.tx_underrun_guard_status(),

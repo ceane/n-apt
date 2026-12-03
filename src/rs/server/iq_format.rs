@@ -29,8 +29,12 @@ pub struct IqMetadata {
 pub struct SampleEncoding {
   pub element_type: String,
   pub bits_per_element: u8,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub storage_bits_per_element: Option<u8>,
   pub signed: bool,
   pub byte_order: String,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub bit_alignment: Option<String>,
   pub normalization: String,
 }
 
@@ -43,8 +47,10 @@ impl Default for IqMetadata {
       sample_encoding: SampleEncoding {
         element_type: "integer".into(),
         bits_per_element: 8,
+        storage_bits_per_element: Some(8),
         signed: false,
         byte_order: "little".into(),
+        bit_alignment: Some("right".into()),
         normalization: "(value - 128) / 127".into(),
       },
       fields: serde_json::Map::new(),

@@ -31,6 +31,31 @@ fn append_capture_bytes(
   iq_data.extend_from_slice(frame_bytes);
 }
 
+fn store_last_frame_iq(
+  device: &mut dyn SdrDevice,
+  frame: &mut SdrFrameState,
+  display_iq: Vec<u8>,
+  demod_iq: Option<Vec<u8>>,
+  sample_encoding: crate::signal_port::fft::types::IqSampleEncoding,
+) {
+  let previous_display =
+    std::mem::replace(&mut frame.last_frame_raw_iq, display_iq);
+  if let Some(demod_iq) = demod_iq {
+    let previous_demod =
+      std::mem::replace(&mut frame.last_frame_demod_iq, demod_iq);
+    frame.last_frame_iq_encoding = sample_encoding;
+    if !previous_demod.is_empty() {
+      device.recycle_read_buffer(previous_demod);
+    }
+  } else {
+    frame.last_frame_demod_iq.clear();
+    frame.last_frame_iq_encoding = Default::default();
+    if !previous_display.is_empty() {
+      device.recycle_read_buffer(previous_display);
+    }
+  }
+}
+
 fn should_retire_device_synchronously(device_type: &str) -> bool {
   let device_type = device_type.to_ascii_lowercase();
   device_type.contains("rtl") || device_type.contains("hackrf")
@@ -79,6 +104,10 @@ pub struct SdrFrameState {
   pub last_stable_center_frequency: u32,
   pub published_held_spectrum: bool,
   pub last_frame_raw_iq: Vec<u8>,
+  /// Exact backend samples when a source uses more than the legacy U8 format.
+  pub last_frame_demod_iq: Vec<u8>,
+  /// Encoding for `last_frame_demod_iq`; the display buffer remains U8.
+  pub last_frame_iq_encoding: crate::signal_port::fft::types::IqSampleEncoding,
   /// Raw sibling used by the frontend WebGPU spectrum when app PPM is active.
   pub last_frame_spectrum_iq: Vec<u8>,
   pub last_frame_spectrum_ppm_correction:
@@ -147,6 +176,7 @@ mod patch_b_tests {
       requested_min_freq_hz: None,
       requested_max_freq_hz: None,
       iq_data: vec![0u8; 4],
+      sample_encoding: Default::default(),
       spectrum_data: vec![0.0f32],
       bins_per_frame: 1,
       label: None,
@@ -157,6 +187,7 @@ mod patch_b_tests {
       requested_min_freq_hz: None,
       requested_max_freq_hz: None,
       iq_data: vec![1u8; 4],
+      sample_encoding: Default::default(),
       spectrum_data: vec![0.0f32],
       bins_per_frame: 1,
       label: None,
@@ -196,6 +227,8 @@ impl SdrFrameState {
       last_stable_center_frequency: 0,
       published_held_spectrum: false,
       last_frame_raw_iq: Vec::with_capacity(reserve),
+      last_frame_demod_iq: Vec::new(),
+      last_frame_iq_encoding: Default::default(),
       last_frame_spectrum_iq: Vec::with_capacity(reserve + 8),
       last_frame_spectrum_ppm_correction: None,
       raw_iq_history: VecDeque::with_capacity(raw_iq_history_capacity),
@@ -246,6 +279,7 @@ pub struct CaptureChannel {
   pub requested_min_freq_hz: Option<f64>,
   pub requested_max_freq_hz: Option<f64>,
   pub iq_data: Vec<u8>,
+  pub sample_encoding: crate::signal_port::fft::types::IqSampleEncoding,
   pub spectrum_data: Vec<f32>,
   pub bins_per_frame: u32,
   pub label: Option<String>,
@@ -1215,6 +1249,8 @@ impl SdrProcessor {
       let noise =
         Self::synthesize_noise_frame(fft_size, self.frame.frame_counter);
       self.frame.last_frame_raw_iq.clear();
+      self.frame.last_frame_demod_iq.clear();
+      self.frame.last_frame_iq_encoding = Default::default();
       self.frame.last_frame_spectrum_iq.clear();
       self.frame.last_frame_spectrum_ppm_correction = None;
       self.frame.last_stable_spectrum = Some(noise.clone());
@@ -1237,6 +1273,8 @@ impl SdrProcessor {
         let noise =
           Self::synthesize_noise_frame(fft_size, self.frame.frame_counter);
         self.frame.last_frame_raw_iq.clear();
+        self.frame.last_frame_demod_iq.clear();
+        self.frame.last_frame_iq_encoding = Default::default();
         self.frame.last_frame_spectrum_iq.clear();
         self.frame.last_frame_spectrum_ppm_correction = None;
         self.frame.last_stable_spectrum = Some(noise.clone());
@@ -1332,21 +1370,35 @@ impl SdrProcessor {
       samples = next_samples;
     }
 
-    let spectrum_iq_data = samples.spectrum_iq_data;
-    let spectrum_ppm_correction = samples.spectrum_ppm_correction;
-    let display_samples = crate::signal_port::fft::types::RawSamples {
-      data: samples.data,
-      sample_rate,
-      spectrum_iq_data: None,
-      spectrum_ppm_correction: None,
+    samples.sample_rate = sample_rate;
+    if samples.sample_encoding != self.device.iq_sample_encoding() {
+      anyhow::bail!(
+        "SDR backend returned samples that do not match its advertised IQ encoding"
+      );
+    }
+    let spectrum_iq_data = samples.spectrum_iq_data.take();
+    let spectrum_ppm_correction = samples.spectrum_ppm_correction.take();
+    let sample_encoding = samples.sample_encoding.clone();
+    let has_high_precision_iq =
+      sample_encoding != crate::signal_port::fft::types::IqSampleEncoding::default();
+    let mut display_iq = if has_high_precision_iq {
+      Some(sample_encoding.to_display_u8(&samples.data)?)
+    } else {
+      None
     };
 
     if !compute_spectrum && !self.capture_active {
-      let previous = std::mem::replace(
-        &mut self.frame.last_frame_raw_iq,
-        display_samples.data,
+      let display_iq = display_iq
+        .take()
+        .unwrap_or_else(|| std::mem::take(&mut samples.data));
+      let demod_iq = has_high_precision_iq.then(|| std::mem::take(&mut samples.data));
+      store_last_frame_iq(
+        self.device.as_mut(),
+        &mut self.frame,
+        display_iq,
+        demod_iq,
+        sample_encoding,
       );
-      self.device.recycle_read_buffer(previous);
       self.frame.last_stable_center_frequency = self.get_center_frequency();
       self.frame.published_held_spectrum = false;
       return Ok(Vec::new());
@@ -1358,10 +1410,8 @@ impl SdrProcessor {
         crate::performance::pipeline_metrics(),
         crate::performance::Stage::FftDsp,
       );
-      self.fft_processor.process_samples_power(
-        &display_samples,
-        &mut self.frame.spectrum_buffer,
-      )?;
+      self.fft_processor
+        .process_samples_power(&samples, &mut self.frame.spectrum_buffer)?;
     }
     let capture_signature = self
       .capture_active
@@ -1409,6 +1459,11 @@ impl SdrProcessor {
       );
       let ch_idx = self.capture_current_fragment;
       if ch_idx < self.capture_channels.len() {
+        if self.capture_channels[ch_idx].sample_encoding != sample_encoding {
+          anyhow::bail!(
+            "IQ encoding changed during capture; stop and restart the capture"
+          );
+        }
         let signature = capture_signature
           .as_ref()
           .expect("active capture has an options snapshot")
@@ -1466,7 +1521,7 @@ impl SdrProcessor {
           &mut self.capture_channels[ch_idx].iq_data,
           &mut self.capture_frame_updates,
           frame_updates,
-          &display_samples.data,
+          &samples.data,
         );
         self.capture_last_frame_signature = Some(signature);
         self.capture_channels[ch_idx]
@@ -1475,17 +1530,23 @@ impl SdrProcessor {
         metrics.increment(crate::performance::CounterKind::Copies, 2);
         metrics.increment(
           crate::performance::CounterKind::CopiedBytes,
-          (display_samples.data.len() + std::mem::size_of_val(spectrum)) as u64,
+          (samples.data.len() + std::mem::size_of_val(spectrum)) as u64,
         );
       }
       self.capture_actual_frames += 1;
     }
 
-    let previous_iq_buffer = std::mem::replace(
-      &mut self.frame.last_frame_raw_iq,
-      display_samples.data,
+    let display_iq = display_iq
+      .take()
+      .unwrap_or_else(|| std::mem::take(&mut samples.data));
+    let demod_iq = has_high_precision_iq.then(|| std::mem::take(&mut samples.data));
+    store_last_frame_iq(
+      self.device.as_mut(),
+      &mut self.frame,
+      display_iq,
+      demod_iq,
+      sample_encoding,
     );
-    self.device.recycle_read_buffer(previous_iq_buffer);
     self.frame.last_frame_spectrum_iq = spectrum_iq_data.unwrap_or_default();
     self.frame.last_frame_spectrum_ppm_correction =
       if self.frame.last_frame_spectrum_iq.is_empty() {
@@ -1780,6 +1841,8 @@ impl SdrProcessor {
           next_use_app_ppm_correction.then_some(next_app_ppm),
         )?;
         self.frame.last_frame_raw_iq.clear();
+        self.frame.last_frame_demod_iq.clear();
+        self.frame.last_frame_iq_encoding = Default::default();
         self.frame.last_frame_spectrum_iq.clear();
         self.frame.last_frame_spectrum_ppm_correction = None;
       }
@@ -1931,11 +1994,15 @@ impl SdrProcessor {
 
     let channel1 = &self.capture_channels[channel1_idx];
     let channel2 = &self.capture_channels[channel2_idx];
+    if channel1.sample_encoding != channel2.sample_encoding {
+      anyhow::bail!("Cannot stitch channels with different IQ encodings");
+    }
 
-    let validation_result = self.fft_processor.validate_stitching(
+    let validation_result = self.fft_processor.validate_stitching_with_encoding(
       &channel1.iq_data,
       &channel2.iq_data,
       overlap_samples,
+      &channel1.sample_encoding,
     )?;
 
     info!(
@@ -1968,10 +2035,16 @@ impl SdrProcessor {
     let freq_diff = (channel2.center_freq_hz - channel1.center_freq_hz).abs();
     let sample_rate = channel1.sample_rate_hz;
     let overlap_ratio = 1.0 - (freq_diff / sample_rate);
+    let bytes_per_sample = channel1
+      .sample_encoding
+      .bytes_per_element()
+      .ok_or_else(|| anyhow::anyhow!("Unsupported IQ storage width"))?
+      * 2;
+    let available_samples = channel1.iq_data.len() / bytes_per_sample;
     let overlap_samples = if overlap_ratio > 0.1 && overlap_ratio < 0.9 {
-      (channel1.iq_data.len() as f64 * overlap_ratio / 2.0) as usize
+      (available_samples as f64 * overlap_ratio) as usize
     } else {
-      channel1.iq_data.len() / 8
+      available_samples / 8
     };
 
     info!(
@@ -2007,25 +2080,33 @@ impl SdrProcessor {
         );
         let channel = &mut self.capture_channels[channel_idx];
         let total_sample_offset = time_offset * channel.sample_rate_hz;
+        let bytes_per_sample = channel
+          .sample_encoding
+          .bytes_per_element()
+          .ok_or_else(|| anyhow::anyhow!("Unsupported IQ storage width"))?
+          * 2;
+        let sample_count = channel.iq_data.len() / bytes_per_sample;
 
         let integer_offset = total_sample_offset.floor() as isize;
         let fractional_offset =
           (total_sample_offset - total_sample_offset.floor()) as f32;
 
-        if integer_offset != 0
-          && integer_offset.abs() < channel.iq_data.len() as isize / 4
-        {
-          let bytes_to_shift = integer_offset.abs() as usize * 2;
+        if integer_offset != 0 && integer_offset.unsigned_abs() < sample_count / 4 {
+          let bytes_to_shift = integer_offset.unsigned_abs() * bytes_per_sample;
           if integer_offset > 0 {
-            channel.iq_data.splice(0..0, vec![128u8; bytes_to_shift]);
+            let zero_samples = vec![Complex::new(0.0, 0.0); integer_offset as usize];
+            let padding = channel.sample_encoding.encode_iq(&zero_samples)?;
+            channel.iq_data.splice(0..0, padding);
           } else {
             channel.iq_data.drain(0..bytes_to_shift);
           }
         }
 
         if fractional_offset.abs() > 0.001 {
-          let complex_samples =
-            self.fft_processor.iq_to_complex(&channel.iq_data);
+          let complex_samples = self.fft_processor.iq_to_complex_with_encoding(
+            &channel.iq_data,
+            &channel.sample_encoding,
+          )?;
           let mut interpolated = Vec::with_capacity(complex_samples.len());
 
           for i in 0..complex_samples.len() - 1 {
@@ -2039,14 +2120,7 @@ impl SdrProcessor {
             interpolated.push(last);
           }
 
-          channel.iq_data = interpolated
-            .iter()
-            .flat_map(|c| {
-              let i = ((c.re * 127.0) + 128.0).clamp(0.0, 255.0) as u8;
-              let q = ((c.im * 127.0) + 128.0).clamp(0.0, 255.0) as u8;
-              [i, q]
-            })
-            .collect();
+          channel.iq_data = channel.sample_encoding.encode_iq(&interpolated)?;
         }
       }
       crate::signal_port::fft::StitchingRecommendation::ApplyPhaseCorrection(
@@ -2057,22 +2131,20 @@ impl SdrProcessor {
           channel_idx, phase_offset
         );
         let channel = &mut self.capture_channels[channel_idx];
-        let complex_samples =
-          self.fft_processor.iq_to_complex(&channel.iq_data);
+        let complex_samples = self.fft_processor.iq_to_complex_with_encoding(
+          &channel.iq_data,
+          &channel.sample_encoding,
+        )?;
         let rotation = Complex::new(phase_offset.cos(), phase_offset.sin());
 
-        let corrected_samples: Vec<u8> = complex_samples
+        let corrected_samples: Vec<Complex<f32>> = complex_samples
           .iter()
           .map(|c| {
-            let corrected = c * rotation;
-            let i = ((corrected.re * 127.0) + 128.0) as u8;
-            let q = ((corrected.im * 127.0) + 128.0) as u8;
-            [i, q]
+            c * rotation
           })
-          .flatten()
           .collect();
 
-        channel.iq_data = corrected_samples;
+        channel.iq_data = channel.sample_encoding.encode_iq(&corrected_samples)?;
       }
       crate::signal_port::fft::StitchingRecommendation::Reject => {
         warn!(
@@ -2100,14 +2172,24 @@ impl SdrProcessor {
           channel_idx, method
         );
         let channel = &self.capture_channels[channel_idx];
-        let overlap_samples = channel.iq_data.len() / 8;
+        let bytes_per_sample = channel
+          .sample_encoding
+          .bytes_per_element()
+          .ok_or_else(|| anyhow::anyhow!("Unsupported IQ storage width"))?
+          * 2;
+        let overlap_samples = channel.iq_data.len() / bytes_per_sample / 8;
 
         if channel_idx > 0 {
-          let alt_validation = self.fft_processor.correlate_signals(
-            &self.capture_channels[channel_idx - 1].iq_data,
+          let previous = &self.capture_channels[channel_idx - 1];
+          if previous.sample_encoding != channel.sample_encoding {
+            anyhow::bail!("Cannot stitch channels with different IQ encodings");
+          }
+          let alt_validation = self.fft_processor.correlate_signals_with_encoding(
+            &previous.iq_data,
             &channel.iq_data,
             overlap_samples,
             method,
+            &channel.sample_encoding,
           )?;
 
           if alt_validation.is_acceptable {
@@ -2198,6 +2280,25 @@ impl SdrProcessor {
     self.device.device_type()
   }
 
+  /// Current source format and the precision levels exposed by its backend.
+  pub fn iq_format(&self) -> crate::server::types::IqFormat {
+    let sample_encoding = self.device.iq_sample_encoding();
+    crate::server::types::IqFormat {
+      element_type: if sample_encoding.bits_per_element == 8
+        && sample_encoding.storage_bits_per_element == 8
+        && !sample_encoding.signed
+      {
+        "u8".to_string()
+      } else {
+        "integer".to_string()
+      },
+      layout: "interleaved_iq".to_string(),
+      typed_array: "Uint8Array".to_string(),
+      sample_encoding,
+      supported_bits_per_element: self.device.supported_iq_bits_per_element(),
+    }
+  }
+
   /// Reset device buffers
   pub fn reset_buffer(&mut self) -> Result<()> {
     self.device.reset_buffer()?;
@@ -2205,6 +2306,8 @@ impl SdrProcessor {
     self.frame.iq_accumulator.clear();
     self.frame.iq_offset = 0;
     self.frame.last_frame_raw_iq.clear();
+    self.frame.last_frame_demod_iq.clear();
+    self.frame.last_frame_iq_encoding = Default::default();
     self.frame.last_frame_spectrum_iq.clear();
     self.frame.last_frame_spectrum_ppm_correction = None;
     self.frame.avg_spectrum = None;
@@ -2294,6 +2397,7 @@ impl SdrProcessor {
           requested_min_freq_hz: Some(min_freq),
           requested_max_freq_hz: Some(max_freq),
           iq_data: Vec::new(),
+          sample_encoding: self.device.iq_sample_encoding(),
           spectrum_data: Vec::new(),
           bins_per_frame: 0,
           label: None,
@@ -2309,6 +2413,7 @@ impl SdrProcessor {
           requested_min_freq_hz: Some(min_freq),
           requested_max_freq_hz: Some(max_freq),
           iq_data: Vec::new(),
+          sample_encoding: self.device.iq_sample_encoding(),
           spectrum_data: Vec::new(),
           bins_per_frame: 0,
           label: None,
@@ -2332,6 +2437,7 @@ impl SdrProcessor {
             requested_min_freq_hz: Some(min_freq),
             requested_max_freq_hz: Some(max_freq),
             iq_data: Vec::new(),
+            sample_encoding: self.device.iq_sample_encoding(),
             spectrum_data: Vec::new(),
             bins_per_frame: 0,
             label: None,
@@ -2570,6 +2676,7 @@ impl SdrProcessor {
         "manufacturer": self.device.get_manufacturer(),
         "model": self.device.get_product(),
         "firmware_version": self.device.get_firmware_version(),
+        "iq_format": self.iq_format(),
       })),
     })
   }
@@ -2902,6 +3009,7 @@ mod hackrf_settings_tests {
     fn read_samples(&mut self, fft_size: usize) -> Result<RawSamples> {
       Ok(RawSamples {
         data: vec![0; fft_size.saturating_mul(2)],
+        sample_encoding: Default::default(),
         sample_rate: self.sample_rate,
         spectrum_iq_data: None,
         spectrum_ppm_correction: None,
@@ -3594,6 +3702,7 @@ mod hackrf_settings_tests {
       fn read_samples(&mut self, fft_size: usize) -> Result<RawSamples> {
         Ok(RawSamples {
           data: vec![0; fft_size * 2],
+          sample_encoding: Default::default(),
           sample_rate: 1_000_000,
           spectrum_iq_data: None,
           spectrum_ppm_correction: None,
