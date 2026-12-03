@@ -76,7 +76,7 @@ describe("standalone waterfall fast snapshot", () => {
       .filter((call: any) => call.name === "fillText")
       .map((call: any) => call.args[0]);
     expect(labels).toContain("-44.25dBm");
-    expect(labels).toContain("-55.75");
+    expect(labels).toContain("-55.75dBm");
 
     const calls = (global as any).__CANVAS_CALLS__ as Array<{
       name: string;
@@ -110,7 +110,7 @@ describe("standalone waterfall fast snapshot", () => {
       (call) => call.name === "fillText" && call.args[0] === "-44.25dBm",
     );
     const dbMinLabel = calls.find(
-      (call) => call.name === "fillText" && call.args[0] === "-55.75",
+      (call) => call.name === "fillText" && call.args[0] === "-55.75dBm",
     );
     const sourceWaterfallCanvas = plotCopy?.args[0] as HTMLCanvasElement;
     const fullWidthHeaderCopy = calls.find(
@@ -299,7 +299,7 @@ describe("standalone waterfall fast snapshot", () => {
         .filter((call: any) => call.name === "fillText")
         .map((call: any) => call.args[0]);
       expect(labels).toContain("-44.25dBm");
-      expect(labels).toContain("-55.75");
+      expect(labels).toContain("-55.75dBm");
       const calls = (global as any).__CANVAS_CALLS__ as Array<{
         name: string;
         args: any[];
