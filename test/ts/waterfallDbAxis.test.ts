@@ -125,7 +125,7 @@ describe("waterfall dB axis composition", () => {
       referencePlotHeight: 280,
       theme: { background: "#101010", grid: "#303030", text: "#b0b0b0" },
     });
-    expect(labels.map(({ text }) => text)).toEqual(["-44.25dBm", "-55.75"]);
+    expect(labels.map(({ text }) => text)).toEqual(["-44.25dBm", "-55.75dBm"]);
     expect(labels[1]?.y).toBe(380);
     expect(decimalComposed.width).toBe(682);
     expect(decimalComposed.height - labels[1]!.y).toBeGreaterThanOrEqual(10);
