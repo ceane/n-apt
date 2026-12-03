@@ -1,3 +1,5 @@
+import { formatFrequency } from "@n-apt/math/frequency";
+
 export type IqPlanePoint = { i: number; q: number };
 export type IqPlaneMetadata = {
   sampleRateHz: number | null;
@@ -121,10 +123,12 @@ export type ComposeIqPlaneSnapshotOptions = {
   theme: IqPlaneSnapshotTheme;
 };
 
-/** Creates a fully opaque I/Q snapshot without a frequency-axis header. */
+/** Creates a fully opaque I/Q snapshot with a VFO readout and no axis ticks. */
 export const composeIqPlaneSnapshotCanvas = ({
   sourceCanvas,
   outputCanvas,
+  centerFrequencyHz,
+  devicePixelRatio = 1,
   theme,
 }: ComposeIqPlaneSnapshotOptions): HTMLCanvasElement | null => {
   if (!sourceCanvas || sourceCanvas.width < 1 || sourceCanvas.height < 1) {
@@ -133,7 +137,9 @@ export const composeIqPlaneSnapshotCanvas = ({
 
   const canvas = outputCanvas ?? document.createElement("canvas");
   const width = sourceCanvas.width;
-  const height = sourceCanvas.height;
+  const showVfo = centerFrequencyHz !== undefined && Number.isFinite(centerFrequencyHz);
+  const headerHeight = showVfo ? Math.round(28 * devicePixelRatio) : 0;
+  const height = sourceCanvas.height + headerHeight;
   if (canvas.width !== width) canvas.width = width;
   if (canvas.height !== height) canvas.height = height;
 
@@ -144,7 +150,19 @@ export const composeIqPlaneSnapshotCanvas = ({
   context.fillStyle = theme.background;
   context.fillRect(0, 0, width, height);
   context.imageSmoothingEnabled = false;
-  context.drawImage(sourceCanvas, 0, 0);
+  context.drawImage(sourceCanvas, 0, headerHeight);
+  if (showVfo) {
+    const label = formatFrequency(centerFrequencyHz, {
+      precisionMHz: 4,
+      precisionKHz: 2,
+      trimTrailingZeros: true,
+    });
+    context.fillStyle = theme.textPrimary;
+    context.font = `600 ${12 * devicePixelRatio}px "JetBrains Mono", monospace`;
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillText(`○  ${label}`, width / 2, headerHeight / 2);
+  }
 
   return canvas;
 };
