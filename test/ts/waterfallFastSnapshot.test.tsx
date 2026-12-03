@@ -76,7 +76,7 @@ describe("standalone waterfall fast snapshot", () => {
       .filter((call: any) => call.name === "fillText")
       .map((call: any) => call.args[0]);
     expect(labels).toContain("-44.25dBm");
-    expect(labels).toContain("-55.75");
+    expect(labels).toContain("-55.75dBm");
 
     const calls = (global as any).__CANVAS_CALLS__ as Array<{
       name: string;

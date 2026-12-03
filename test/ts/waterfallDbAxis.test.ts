@@ -105,7 +105,7 @@ describe("waterfall dB axis composition", () => {
       456,
       380,
     );
-    expect(labels.map(({ text }) => text)).toEqual(["0dBm", "-60"]);
+    expect(labels.map(({ text }) => text)).toEqual(["0dBm", "-60dBm"]);
     expect(labels[0]).toEqual({ text: "0dBm", x: 84, y: 100 });
     expect(labels[labels.length - 1]?.y).toBe(380);
     expect(context.font).toBe("20px 'JetBrains Mono', monospace");
