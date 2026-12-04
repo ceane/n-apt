@@ -520,6 +520,14 @@ mod tests {
 /// Bound JSON parsing and regex work on untrusted capture trailers.
 pub const MAX_CAPTURE_TRAILER_JSON_BYTES: usize = 1_048_576;
 
+/// Return a JSON slice only when its caller-supplied byte budget is respected.
+/// The hard cap keeps this validation boundary bounded even if a caller changes.
+pub(crate) fn bounded_json_input(bytes: &[u8], max_bytes: usize) -> Option<&[u8]> {
+  const HARD_MAX_JSON_BYTES: usize = 8 * 1_048_576;
+  let limit = max_bytes.min(HARD_MAX_JSON_BYTES);
+  (bytes.len() <= limit).then_some(bytes)
+}
+
 /// Locate only the integrity field in the indexed trailer, never a label or sample.
 pub fn capture_digest_range(
   bytes: &[u8],
