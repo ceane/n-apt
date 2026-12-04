@@ -353,9 +353,11 @@ pub fn decode(bytes: &[u8], key: Option<&[u8; 32]>) -> Result<IqFile, String> {
       return Err("IQ trailer section does not match payload".into());
     }
     let trailer_json = &bytes[trailer_header_end..trailer_end];
-    if trailer_json.len() > crate::crypto::MAX_CAPTURE_TRAILER_JSON_BYTES {
-      return Err("IQ trailer JSON exceeds size limit".into());
-    }
+    let trailer_json = crate::crypto::bounded_json_input(
+      trailer_json,
+      crate::crypto::MAX_CAPTURE_TRAILER_JSON_BYTES,
+    )
+    .ok_or_else(|| "IQ trailer JSON exceeds size limit".to_string())?;
     Some(
       serde_json::from_slice(trailer_json)
         .map_err(|e| format!("invalid IQ trailer JSON: {e}"))?,
