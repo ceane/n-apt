@@ -1,8 +1,0 @@
-# The six current alerts are bounded serde_json inputs to JSON values or fixed structs.
-# This query filter excludes the Rust rule repository-wide; revisit if other Rust
-# deserialization paths are introduced.
-# For CodeQL default setup, set github-codeql-config-file to this file.
-name: "N-APT CodeQL configuration"
-query-filters:
-  - exclude:
-      id: rust/unsafe-deserialization
