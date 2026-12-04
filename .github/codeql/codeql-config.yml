@@ -1,0 +1,8 @@
+# The affected Rust paths parse only bounded JSON into serde_json::Value or fixed
+# derived structs. Keep this query excluded until it supports safe, per-result
+# suppressions; all other CodeQL queries remain enabled.
+# Revisit if native or polymorphic deserialization is introduced.
+name: "N-APT CodeQL configuration"
+query-filters:
+  - exclude:
+      id: rust/unsafe-deserialization

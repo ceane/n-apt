@@ -517,14 +517,19 @@ mod tests {
   }
 }
 
+/// Bound JSON parsing and regex work on untrusted capture trailers.
+pub const MAX_CAPTURE_TRAILER_JSON_BYTES: usize = 1_048_576;
+
 /// Locate only the integrity field in the indexed trailer, never a label or sample.
 pub fn capture_digest_range(
   bytes: &[u8],
   trailer_start: usize,
 ) -> Result<std::ops::Range<usize>, String> {
-  let json = bytes
-    .get(trailer_start.checked_add(24).ok_or("invalid trailer")?..)
-    .ok_or("invalid trailer")?;
+  let json_start = trailer_start.checked_add(24).ok_or("invalid trailer")?;
+  let json = bytes.get(json_start..).ok_or("invalid trailer")?;
+  if json.len() > MAX_CAPTURE_TRAILER_JSON_BYTES {
+    return Err("capture integrity trailer exceeds size limit".into());
+  }
   let text = std::str::from_utf8(json).map_err(|e| e.to_string())?;
   let re = regex::Regex::new(r#""digest"\s*:\s*"([0-9a-f]{64})""#).unwrap();
   let matches: Vec<_> = re.captures_iter(text).collect();
@@ -532,17 +537,28 @@ pub fn capture_digest_range(
     return Err("missing or ambiguous integrity digest".into());
   }
   let m = matches[0].get(1).unwrap();
-  Ok(trailer_start + 24 + m.start()..trailer_start + 24 + m.end())
+  Ok(json_start + m.start()..json_start + m.end())
 }
 
 pub fn verify_capture_integrity(
   bytes: &[u8],
   trailer_start: usize,
 ) -> Result<(), String> {
-  let trailer: serde_json::Value = serde_json::from_slice(
-    bytes.get(trailer_start + 24..).ok_or("invalid trailer")?,
-  )
-  .map_err(|e| e.to_string())?;
+  let json_start = trailer_start.checked_add(24).ok_or("invalid trailer")?;
+  let json = bytes.get(json_start..).ok_or("invalid trailer")?;
+  if json.len() > MAX_CAPTURE_TRAILER_JSON_BYTES {
+    return Err("capture integrity trailer exceeds size limit".into());
+  }
+  let trailer: serde_json::Value =
+    serde_json::from_slice(json).map_err(|e| e.to_string())?;
+  verify_capture_integrity_with_trailer(bytes, trailer_start, &trailer)
+}
+
+pub(crate) fn verify_capture_integrity_with_trailer(
+  bytes: &[u8],
+  trailer_start: usize,
+  trailer: &serde_json::Value,
+) -> Result<(), String> {
   if trailer["integrity"]["algorithm"] != "SHA-256"
     || trailer["integrity"]["scope"] != "file-with-integrity-digest-placeholder"
   {

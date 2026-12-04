@@ -5,6 +5,9 @@ const MAGIC: &[u8; 8] = b"NAPT-IQ3";
 const HEADER_SIZE: usize = 40;
 const TRAILER_MAGIC: &[u8; 8] = b"NAPTTRLR";
 const TRAILER_HEADER_SIZE: usize = 24;
+const MAX_IQ_METADATA_JSON_BYTES: usize = 1_048_576;
+const MAX_IQ_FRAMES_JSON_BYTES: usize = 8 * 1_048_576;
+const MAX_IQ_PRIVATE_METADATA_JSON_BYTES: usize = 1_048_576;
 const INTEGRITY_PLACEHOLDER: &str =
   "0000000000000000000000000000000000000000000000000000000000000000";
 
@@ -253,9 +256,18 @@ pub fn decode(bytes: &[u8], key: Option<&[u8; 32]>) -> Result<IqFile, String> {
       .ok_or("truncated IQ header".into())
       .map(|v| u64::from_le_bytes(v.try_into().unwrap()))
   };
-  let metadata_len = read_u64(8)? as usize;
-  let frames_len = read_u64(16)? as usize;
-  let payload_len = read_u64(24)? as usize;
+  let metadata_len = usize::try_from(read_u64(8)?)
+    .map_err(|_| "invalid IQ metadata length".to_string())?;
+  let frames_len = usize::try_from(read_u64(16)?)
+    .map_err(|_| "invalid IQ frame length".to_string())?;
+  let payload_len = usize::try_from(read_u64(24)?)
+    .map_err(|_| "invalid IQ payload length".to_string())?;
+  if metadata_len > MAX_IQ_METADATA_JSON_BYTES {
+    return Err("IQ metadata JSON exceeds size limit".into());
+  }
+  if frames_len > MAX_IQ_FRAMES_JSON_BYTES {
+    return Err("IQ frame JSON exceeds size limit".into());
+  }
   let encrypted = bytes[32] != 0;
   let metadata_start = HEADER_SIZE;
   let frames_start = metadata_start
@@ -294,36 +306,48 @@ pub fn decode(bytes: &[u8], key: Option<&[u8; 32]>) -> Result<IqFile, String> {
     let expected_offset = binary
       .get("offset_bytes")
       .and_then(|value| value.as_u64())
-      .ok_or("invalid IQ binary offset")? as usize;
+      .and_then(|value| usize::try_from(value).ok())
+      .ok_or("invalid IQ binary offset")?;
     let expected_length = binary
       .get("length_bytes")
       .and_then(|value| value.as_u64())
-      .ok_or("invalid IQ binary length")? as usize;
+      .and_then(|value| usize::try_from(value).ok())
+      .ok_or("invalid IQ binary length")?;
     if expected_offset != payload_start || expected_length != payload_len {
       return Err("IQ binary section does not match payload".into());
     }
-    let trailer_start = payload_start + payload_len;
+    let trailer_start = payload_end;
     let expected_trailer_offset = trailer_section
       .get("offset_bytes")
       .and_then(|value| value.as_u64())
-      .ok_or("invalid IQ trailer offset")?
-      as usize;
+      .and_then(|value| usize::try_from(value).ok())
+      .ok_or("invalid IQ trailer offset")?;
     let expected_trailer_length = trailer_section
       .get("length_bytes")
       .and_then(|value| value.as_u64())
-      .ok_or("invalid IQ trailer length")?
-      as usize;
-    if trailer_start + TRAILER_HEADER_SIZE > bytes.len()
+      .and_then(|value| usize::try_from(value).ok())
+      .ok_or("invalid IQ trailer length")?;
+    let trailer_header_end = trailer_start
+      .checked_add(TRAILER_HEADER_SIZE)
+      .ok_or_else(|| "invalid IQ trailer length".to_string())?;
+    if trailer_header_end > bytes.len()
       || &bytes[trailer_start..trailer_start + 8] != TRAILER_MAGIC
     {
       return Err("missing IQ v4 trailer".into());
     }
-    let trailer_json_len = u64::from_le_bytes(
-      bytes[trailer_start + 16..trailer_start + 24]
+    let trailer_json_len = usize::try_from(u64::from_le_bytes(
+      bytes[trailer_start + 16..trailer_header_end]
         .try_into()
         .unwrap(),
-    ) as usize;
-    if trailer_start + TRAILER_HEADER_SIZE + trailer_json_len != bytes.len() {
+    ))
+    .map_err(|_| "invalid IQ trailer length".to_string())?;
+    if trailer_json_len > crate::crypto::MAX_CAPTURE_TRAILER_JSON_BYTES {
+      return Err("IQ trailer JSON exceeds size limit".into());
+    }
+    let trailer_end = trailer_header_end
+      .checked_add(trailer_json_len)
+      .ok_or_else(|| "invalid IQ trailer length".to_string())?;
+    if trailer_end != bytes.len() {
       return Err("invalid IQ trailer length".into());
     }
     if expected_trailer_offset != trailer_start
@@ -332,22 +356,23 @@ pub fn decode(bytes: &[u8], key: Option<&[u8; 32]>) -> Result<IqFile, String> {
       return Err("IQ trailer section does not match payload".into());
     }
     Some(
-      serde_json::from_slice(
-        &bytes[trailer_start + TRAILER_HEADER_SIZE
-          ..trailer_start + TRAILER_HEADER_SIZE + trailer_json_len],
-      )
-      .map_err(|e| format!("invalid IQ trailer JSON: {e}"))?,
+      serde_json::from_slice(&bytes[trailer_header_end..trailer_end])
+        .map_err(|e| format!("invalid IQ trailer JSON: {e}"))?,
     )
   } else {
     None
   };
   if metadata.format_version >= 5 {
-    crate::crypto::verify_capture_integrity(
+    let integrity_trailer = trailer
+      .as_ref()
+      .ok_or_else(|| "missing IQ integrity trailer".to_string())?;
+    crate::crypto::verify_capture_integrity_with_trailer(
       bytes,
-      payload_start + payload_len,
+      payload_end,
+      integrity_trailer,
     )?;
   }
-  let mut payload = bytes[payload_start..payload_start + payload_len].to_vec();
+  let mut payload = bytes[payload_start..payload_end].to_vec();
   if encrypted {
     let key = key.ok_or("IQ file is encrypted")?;
     payload = crate::crypto::decrypt_payload_binary_aad(
@@ -371,18 +396,23 @@ pub fn decode(bytes: &[u8], key: Option<&[u8; 32]>) -> Result<IqFile, String> {
   let mut offset = 0;
   while offset < payload.len() {
     if payload.len() - offset >= 12 && &payload[offset..offset + 4] == b"PMD3" {
-      let len = u64::from_le_bytes(
+      let len = usize::try_from(u64::from_le_bytes(
         payload[offset + 4..offset + 12].try_into().unwrap(),
-      ) as usize;
-      offset += 12;
-      if offset + len > payload.len() {
-        return Err("truncated private metadata".into());
+      ))
+      .map_err(|_| "invalid private metadata length".to_string())?;
+      if len > MAX_IQ_PRIVATE_METADATA_JSON_BYTES {
+        return Err("IQ private metadata JSON exceeds size limit".into());
       }
+      offset += 12;
+      let private_end = offset
+        .checked_add(len)
+        .filter(|end| *end <= payload.len())
+        .ok_or_else(|| "truncated private metadata".to_string())?;
       private_metadata = Some(
-        serde_json::from_slice(&payload[offset..offset + len])
+        serde_json::from_slice(&payload[offset..private_end])
           .map_err(|e| e.to_string())?,
       );
-      offset += len;
+      offset = private_end;
       continue;
     }
     if offset + 20 > payload.len() {

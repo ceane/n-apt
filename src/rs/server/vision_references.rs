@@ -65,6 +65,7 @@ use std::sync::Arc;
 use tokio::io::AsyncReadExt;
 
 const MAX_REFERENCE_BYTES: usize = 1_048_576;
+const MAX_REFERENCE_ENVELOPE_BYTES: usize = MAX_REFERENCE_BYTES * 2;
 
 #[derive(Serialize, Deserialize)]
 struct SealedReference {
@@ -136,6 +137,9 @@ fn seal(value: &Value, key: &[u8; 32]) -> Result<SealedReference, ()> {
 }
 
 fn open(record: &SealedReference, key: &[u8; 32]) -> Result<Value, ()> {
+  if record.envelope.len() > MAX_REFERENCE_ENVELOPE_BYTES {
+    return Err(());
+  }
   let envelope =
     crate::crypto::from_base64(&record.envelope).map_err(|_| ())?;
   let bytes = crate::crypto::decrypt_capture_envelope_with_salt(
@@ -144,6 +148,9 @@ fn open(record: &SealedReference, key: &[u8; 32]) -> Result<Value, ()> {
     &record.salt,
   )
   .map_err(|_| ())?;
+  if bytes.len() > MAX_REFERENCE_BYTES {
+    return Err(());
+  }
   serde_json::from_slice(&bytes).map_err(|_| ())
 }
 
