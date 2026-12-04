@@ -8,7 +8,6 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use hmac::{Hmac, KeyInit as MacKeyInit, Mac};
 use pbkdf2::pbkdf2_hmac;
 use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::sync::OnceLock;
@@ -612,7 +611,7 @@ impl<'de> Visitor<'de> for BoundedJsonVisitor<'_> {
     Ok(serde_json::Value::Null)
   }
 
-  fn visit_seq<A>(mut self, mut sequence: A) -> Result<Self::Value, A::Error>
+  fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
   where
     A: SeqAccess<'de>,
   {
@@ -629,7 +628,7 @@ impl<'de> Visitor<'de> for BoundedJsonVisitor<'_> {
     Ok(serde_json::Value::Array(values))
   }
 
-  fn visit_map<A>(mut self, mut object: A) -> Result<Self::Value, A::Error>
+  fn visit_map<A>(self, mut object: A) -> Result<Self::Value, A::Error>
   where
     A: MapAccess<'de>,
   {
@@ -682,7 +681,7 @@ where
 {
   drop(parse_bounded_json_value(bytes, max_bytes)?);
   let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-  let value = T::deserialize(&mut deserializer).map_err(|error| error.to_string())?;
+  let value = <T as serde::Deserialize>::deserialize(&mut deserializer).map_err(|error| error.to_string())?;
   deserializer.end().map_err(|error| error.to_string())?;
   Ok(value)
 }
