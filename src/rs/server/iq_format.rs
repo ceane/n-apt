@@ -282,18 +282,20 @@ pub fn decode(bytes: &[u8], key: Option<&[u8; 32]>) -> Result<IqFile, String> {
   if payload_end > bytes.len() {
     return Err("truncated IQ payload".into());
   }
-  let metadata: IqMetadata =
-    serde_json::from_slice(&bytes[metadata_start..frames_start])
-      .map_err(|e| e.to_string())?;
+  let metadata: IqMetadata = crate::crypto::deserialize_bounded_json(
+    &bytes[metadata_start..frames_start],
+    MAX_IQ_METADATA_JSON_BYTES,
+  )?;
   if metadata.interleaving != "IQ" {
     return Err(format!(
       "unsupported interleaving: {}",
       metadata.interleaving
     ));
   }
-  let frames: Vec<FrameUpdate> =
-    serde_json::from_slice(&bytes[frames_start..payload_start])
-      .map_err(|e| e.to_string())?;
+  let frames: Vec<FrameUpdate> = crate::crypto::deserialize_bounded_json(
+    &bytes[frames_start..payload_start],
+    MAX_IQ_FRAMES_JSON_BYTES,
+  )?;
   let trailer = if metadata.format_version >= 4 {
     let sections = metadata
       .fields
@@ -354,7 +356,7 @@ pub fn decode(bytes: &[u8], key: Option<&[u8; 32]>) -> Result<IqFile, String> {
     }
     let trailer_json = &bytes[trailer_header_end..trailer_end];
     Some(
-      crate::crypto::parse_bounded_json_value(
+      crate::crypto::deserialize_bounded_json(
         trailer_json,
         crate::crypto::MAX_CAPTURE_TRAILER_JSON_BYTES,
       )
@@ -409,10 +411,10 @@ pub fn decode(bytes: &[u8], key: Option<&[u8; 32]>) -> Result<IqFile, String> {
         .checked_add(len)
         .filter(|end| *end <= payload.len())
         .ok_or_else(|| "truncated private metadata".to_string())?;
-      private_metadata = Some(
-        serde_json::from_slice(&payload[offset..private_end])
-          .map_err(|e| e.to_string())?,
-      );
+      private_metadata = Some(crate::crypto::deserialize_bounded_json(
+        &payload[offset..private_end],
+        MAX_IQ_PRIVATE_METADATA_JSON_BYTES,
+      )?);
       offset = private_end;
       continue;
     }
