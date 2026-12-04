@@ -186,7 +186,7 @@
     "csv-parse": "7.0.3",
     "date-fns": "4.4.0",
     "dexie": "4.4.7",
-    "dompurify": "3.4.17",
+    "dompurify": "3.5.1",
     "dotenv": "^17.3.1",
     "elkjs": "0.12.1",
     "embla-carousel-react": "8.6.0",
@@ -314,7 +314,7 @@
     },
     "protobufjs": "^7.6.2",
     "qs": "^6.15.2",
-    "ws": "^8.21.0",
+    "ws": "^8.23.0",
     "uuid": "^14.0.0",
     "braces": "^3.0.3",
     "micromatch": "^4.0.8",
@@ -331,8 +331,9 @@
     "proxy-addr": "^2.0.8",
     "source-map-js": "^1.2.2",
     "ip-address": "^10.7.1",
-    "minimatch": "^11.0.1",
-    "glob": "^14.0.2",
-    "deepmerge": "4.1.1"
+    "minimatch": "^11.0.8",
+    "glob": "^14.0.7",
+    "deepmerge": "4.1.1",
+    "cross-spawn": "^7.1.2"
   }
 }

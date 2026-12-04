@@ -12,6 +12,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
+use tokio::io::AsyncReadExt;
 use tokio_util::io::ReaderStream;
 use validator::Validate;
 
@@ -1326,6 +1327,9 @@ fn validate_classifier_annotation_upload(
   bytes: &[u8],
   capture_id: &str,
 ) -> Result<(), String> {
+  if bytes.len() > MAX_CLASSIFIER_ANNOTATION_UPLOAD_BYTES {
+    return Err("Classifier annotation upload exceeds its size limit".into());
+  }
   let sidecar: serde_json::Value = serde_json::from_slice(bytes)
     .map_err(|error| format!("Invalid classifier annotation JSON: {error}"))?;
   let identity = sidecar.get("captureIdentity");
@@ -1952,7 +1956,17 @@ async fn append_classifier_label_to_csv(
     .iter()
     .find(|artifact| artifact.filename.ends_with(".json"))
     .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "classifier annotation artifact is missing"))?;
-  let sidecar_bytes = tokio::fs::read(&annotation_artifact.path).await?;
+  let mut sidecar_bytes = Vec::new();
+  let mut sidecar_file = tokio::fs::File::open(&annotation_artifact.path)
+    .await?
+    .take((MAX_CLASSIFIER_ANNOTATION_UPLOAD_BYTES + 1) as u64);
+  sidecar_file.read_to_end(&mut sidecar_bytes).await?;
+  if sidecar_bytes.len() > MAX_CLASSIFIER_ANNOTATION_UPLOAD_BYTES {
+    return Err(std::io::Error::new(
+      std::io::ErrorKind::InvalidData,
+      "classifier annotation artifact exceeds its size limit",
+    ));
+  }
   let sidecar: serde_json::Value = serde_json::from_slice(&sidecar_bytes)
     .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()))?;
   let annotations = sidecar.get("annotations").ok_or_else(|| {

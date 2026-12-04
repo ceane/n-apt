@@ -7,7 +7,9 @@ use anyhow::{anyhow, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use hmac::{Hmac, KeyInit as MacKeyInit, Mac};
 use pbkdf2::pbkdf2_hmac;
+use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use sha2::{Digest, Sha256};
+use std::fmt;
 use std::sync::OnceLock;
 
 /// PBKDF2 iteration count — must match the frontend WebCrypto derivation.
@@ -517,14 +519,183 @@ mod tests {
   }
 }
 
+/// Bound JSON parsing and regex work on untrusted capture trailers.
+pub const MAX_CAPTURE_TRAILER_JSON_BYTES: usize = 1_048_576;
+
+const MAX_BOUNDED_JSON_BYTES: usize = 8 * 1_048_576;
+const MAX_BOUNDED_JSON_DEPTH: usize = 64;
+const MAX_BOUNDED_JSON_NODES: usize = 65_536;
+const MAX_BOUNDED_JSON_ITEMS: usize = 16_384;
+const MAX_BOUNDED_JSON_STRING_BYTES: usize = 65_536;
+
+struct BoundedJsonSeed<'a> {
+  depth: usize,
+  nodes_left: &'a mut usize,
+}
+
+impl<'de> DeserializeSeed<'de> for BoundedJsonSeed<'_> {
+  type Value = serde_json::Value;
+
+  fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+  where
+    D: serde::Deserializer<'de>,
+  {
+    if self.depth > MAX_BOUNDED_JSON_DEPTH {
+      return Err(serde::de::Error::custom("JSON nesting limit exceeded"));
+    }
+    if *self.nodes_left == 0 {
+      return Err(serde::de::Error::custom("JSON node limit exceeded"));
+    }
+    *self.nodes_left -= 1;
+    deserializer.deserialize_any(BoundedJsonVisitor {
+      depth: self.depth,
+      nodes_left: self.nodes_left,
+    })
+  }
+}
+
+struct BoundedJsonVisitor<'a> {
+  depth: usize,
+  nodes_left: &'a mut usize,
+}
+
+impl<'de> Visitor<'de> for BoundedJsonVisitor<'_> {
+  type Value = serde_json::Value;
+
+  fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str("bounded JSON data")
+  }
+
+  fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
+    Ok(serde_json::Value::Bool(value))
+  }
+
+  fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
+    Ok(serde_json::Value::Number(value.into()))
+  }
+
+  fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
+    Ok(serde_json::Value::Number(value.into()))
+  }
+
+  fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
+  where
+    E: serde::de::Error,
+  {
+    serde_json::Number::from_f64(value)
+      .map(serde_json::Value::Number)
+      .ok_or_else(|| E::custom("invalid JSON number"))
+  }
+
+  fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+  where
+    E: serde::de::Error,
+  {
+    if value.len() > MAX_BOUNDED_JSON_STRING_BYTES {
+      return Err(E::custom("JSON string limit exceeded"));
+    }
+    Ok(serde_json::Value::String(value.to_owned()))
+  }
+
+  fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
+  where
+    E: serde::de::Error,
+  {
+    if value.len() > MAX_BOUNDED_JSON_STRING_BYTES {
+      return Err(E::custom("JSON string limit exceeded"));
+    }
+    Ok(serde_json::Value::String(value))
+  }
+
+  fn visit_unit<E>(self) -> Result<Self::Value, E> {
+    Ok(serde_json::Value::Null)
+  }
+
+  fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+  where
+    A: SeqAccess<'de>,
+  {
+    let mut values = Vec::new();
+    while let Some(value) = sequence.next_element_seed(BoundedJsonSeed {
+      depth: self.depth + 1,
+      nodes_left: &mut *self.nodes_left,
+    })? {
+      if values.len() >= MAX_BOUNDED_JSON_ITEMS {
+        return Err(serde::de::Error::custom("JSON array item limit exceeded"));
+      }
+      values.push(value);
+    }
+    Ok(serde_json::Value::Array(values))
+  }
+
+  fn visit_map<A>(self, mut object: A) -> Result<Self::Value, A::Error>
+  where
+    A: MapAccess<'de>,
+  {
+    let mut values = serde_json::Map::new();
+    while let Some(key) = object.next_key::<String>()? {
+      if key.len() > MAX_BOUNDED_JSON_STRING_BYTES {
+        return Err(serde::de::Error::custom("JSON object key limit exceeded"));
+      }
+      if values.len() >= MAX_BOUNDED_JSON_ITEMS {
+        return Err(serde::de::Error::custom("JSON object item limit exceeded"));
+      }
+      let value = object.next_value_seed(BoundedJsonSeed {
+        depth: self.depth + 1,
+        nodes_left: &mut *self.nodes_left,
+      })?;
+      values.insert(key, value);
+    }
+    Ok(serde_json::Value::Object(values))
+  }
+}
+
+/// Parse JSON with byte, depth, node, collection, and string limits.
+pub(crate) fn parse_bounded_json_value(
+  bytes: &[u8],
+  max_bytes: usize,
+) -> Result<serde_json::Value, String> {
+  let limit = max_bytes.min(MAX_BOUNDED_JSON_BYTES);
+  if bytes.len() > limit {
+    return Err("JSON input exceeds size limit".into());
+  }
+  let mut nodes_left = MAX_BOUNDED_JSON_NODES;
+  let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+  let value = BoundedJsonSeed {
+    depth: 0,
+    nodes_left: &mut nodes_left,
+  }
+  .deserialize(&mut deserializer)
+  .map_err(|error| error.to_string())?;
+  deserializer.end().map_err(|error| error.to_string())?;
+  Ok(value)
+}
+
+/// Validate bounded JSON structure, then deserialize it into the requested owned type.
+pub(crate) fn deserialize_bounded_json<T>(
+  bytes: &[u8],
+  max_bytes: usize,
+) -> Result<T, String>
+where
+  T: serde::de::DeserializeOwned,
+{
+  drop(parse_bounded_json_value(bytes, max_bytes)?);
+  let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+  let value = <T as serde::Deserialize>::deserialize(&mut deserializer).map_err(|error| error.to_string())?;
+  deserializer.end().map_err(|error| error.to_string())?;
+  Ok(value)
+}
+
 /// Locate only the integrity field in the indexed trailer, never a label or sample.
 pub fn capture_digest_range(
   bytes: &[u8],
   trailer_start: usize,
 ) -> Result<std::ops::Range<usize>, String> {
-  let json = bytes
-    .get(trailer_start.checked_add(24).ok_or("invalid trailer")?..)
-    .ok_or("invalid trailer")?;
+  let json_start = trailer_start.checked_add(24).ok_or("invalid trailer")?;
+  let json = bytes.get(json_start..).ok_or("invalid trailer")?;
+  if json.len() > MAX_CAPTURE_TRAILER_JSON_BYTES {
+    return Err("capture integrity trailer exceeds size limit".into());
+  }
   let text = std::str::from_utf8(json).map_err(|e| e.to_string())?;
   let re = regex::Regex::new(r#""digest"\s*:\s*"([0-9a-f]{64})""#).unwrap();
   let matches: Vec<_> = re.captures_iter(text).collect();
@@ -532,17 +703,28 @@ pub fn capture_digest_range(
     return Err("missing or ambiguous integrity digest".into());
   }
   let m = matches[0].get(1).unwrap();
-  Ok(trailer_start + 24 + m.start()..trailer_start + 24 + m.end())
+  Ok(json_start + m.start()..json_start + m.end())
 }
 
 pub fn verify_capture_integrity(
   bytes: &[u8],
   trailer_start: usize,
 ) -> Result<(), String> {
-  let trailer: serde_json::Value = serde_json::from_slice(
-    bytes.get(trailer_start + 24..).ok_or("invalid trailer")?,
-  )
-  .map_err(|e| e.to_string())?;
+  let json_start = trailer_start.checked_add(24).ok_or("invalid trailer")?;
+  let json = bytes.get(json_start..).ok_or("invalid trailer")?;
+  if json.len() > MAX_CAPTURE_TRAILER_JSON_BYTES {
+    return Err("capture integrity trailer exceeds size limit".into());
+  }
+  let trailer: serde_json::Value =
+    deserialize_bounded_json(json, MAX_CAPTURE_TRAILER_JSON_BYTES)?;
+  verify_capture_integrity_with_trailer(bytes, trailer_start, &trailer)
+}
+
+pub(crate) fn verify_capture_integrity_with_trailer(
+  bytes: &[u8],
+  trailer_start: usize,
+  trailer: &serde_json::Value,
+) -> Result<(), String> {
   if trailer["integrity"]["algorithm"] != "SHA-256"
     || trailer["integrity"]["scope"] != "file-with-integrity-digest-placeholder"
   {
