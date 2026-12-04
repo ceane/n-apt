@@ -341,9 +341,6 @@ pub fn decode(bytes: &[u8], key: Option<&[u8; 32]>) -> Result<IqFile, String> {
         .unwrap(),
     ))
     .map_err(|_| "invalid IQ trailer length".to_string())?;
-    if trailer_json_len > crate::crypto::MAX_CAPTURE_TRAILER_JSON_BYTES {
-      return Err("IQ trailer JSON exceeds size limit".into());
-    }
     let trailer_end = trailer_header_end
       .checked_add(trailer_json_len)
       .ok_or_else(|| "invalid IQ trailer length".to_string())?;
@@ -355,8 +352,12 @@ pub fn decode(bytes: &[u8], key: Option<&[u8; 32]>) -> Result<IqFile, String> {
     {
       return Err("IQ trailer section does not match payload".into());
     }
+    let trailer_json = &bytes[trailer_header_end..trailer_end];
+    if trailer_json.len() > crate::crypto::MAX_CAPTURE_TRAILER_JSON_BYTES {
+      return Err("IQ trailer JSON exceeds size limit".into());
+    }
     Some(
-      serde_json::from_slice(&bytes[trailer_header_end..trailer_end])
+      serde_json::from_slice(trailer_json)
         .map_err(|e| format!("invalid IQ trailer JSON: {e}"))?,
     )
   } else {
