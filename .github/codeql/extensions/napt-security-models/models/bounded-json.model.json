@@ -1,0 +1,18 @@
+{
+  "extensions": [
+    {
+      "addsTo": {
+        "pack": "codeql/rust-all",
+        "extensible": "barrierModel"
+      },
+      "data": [
+        [
+          "n_apt_backend::server::iq_format::bounded_json_input",
+          "ReturnValue.Field[core::option::Option::Some(0)]",
+          "unsafe-deserialization",
+          "manual"
+        ]
+      ]
+    }
+  ]
+}
