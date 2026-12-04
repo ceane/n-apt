@@ -285,6 +285,8 @@ interface DemodContextValue {
   setDemodQualityStatus: Dispatch<
     SetStateAction<Pick<CaptureQualityAssessment, "fit" | "reasons"> | null>
   >;
+  captureAlignmentWarning: string | null;
+  setCaptureAlignmentWarning: Dispatch<SetStateAction<string | null>>;
   visionPreset: VisionPreset;
   setVisionPreset: (preset: VisionPreset) => void;
   selectedBaseline: AnalysisType;
@@ -374,6 +376,35 @@ export const useDemod = () => {
   return context;
 };
 
+// Keep the screen awake while pairing when supported. Browsers release
+// this lock when hidden, so request it again when the page returns.
+function keepScreenAwakeDuringPairing(): () => void {
+  if (!navigator.wakeLock) return () => {};
+  let active = true;
+  let pending = false;
+  let lock: WakeLockSentinel | undefined;
+  const requestLock = async () => {
+    if (!active || document.hidden || pending || (lock && !lock.released)) return;
+    pending = true;
+    try {
+      const acquired = await navigator.wakeLock.request("screen");
+      if (active && !document.hidden) lock = acquired;
+      else await acquired.release();
+    } catch {
+      // Screen wake locks are optional; acquisition can proceed without one.
+    } finally {
+      pending = false;
+    }
+  };
+  document.addEventListener("visibilitychange", requestLock);
+  void requestLock();
+  return () => {
+    active = false;
+    document.removeEventListener("visibilitychange", requestLock);
+    void lock?.release().catch(() => {});
+  };
+}
+
 export const DemodProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
@@ -385,6 +416,7 @@ export const DemodProvider: React.FC<{ children: React.ReactNode }> = ({
     CaptureQualityAssessment,
     "fit" | "reasons"
   > | null>(null);
+  const [captureAlignmentWarning, setCaptureAlignmentWarning] = useState<string | null>(null);
   const [selectedBaseline, setSelectedBaseline] =
     useState<AnalysisType>("audio");
   const [visionPreset, setVisionPreset] = useState<VisionPreset>("Red");
@@ -441,11 +473,14 @@ export const DemodProvider: React.FC<{ children: React.ReactNode }> = ({
       });
   }, [effectiveFrames, websocketChannels]);
   const surveyChannels = useMemo<SurveyChannelRange[]>(() => {
+    // The channels broadcast is the authoritative signals.yaml catalog.
+    // The cached spectrum display may predate prerequisite metadata.
+    const catalog = Array.isArray(websocketChannels) && websocketChannels.length > 0
+      ? websocketChannels
+      : Array.isArray(effectiveFrames) ? effectiveFrames : [];
     const seen = new Set<string>();
-    return (Array.isArray(effectiveFrames) ? effectiveFrames : [])
-      .filter(
-        (frame) => frame.prerequisite_for?.["demod.audio_survey"] !== undefined,
-      )
+    return catalog
+      .filter((frame) => frame.prerequisite_for?.["demod.audio_survey"] !== undefined)
       .map((frame) => ({
         id: frame.id,
         label: frame.label,
@@ -458,7 +493,7 @@ export const DemodProvider: React.FC<{ children: React.ReactNode }> = ({
         seen.add(channel.id);
         return true;
       });
-  }, [effectiveFrames]);
+  }, [effectiveFrames, websocketChannels]);
 
   const applyInitialDemodTune = useCallback(
     ({
@@ -1430,6 +1465,7 @@ export const DemodProvider: React.FC<{ children: React.ReactNode }> = ({
         activeSourceId,
         { streamDeliveryPolicy: "lossless" },
       );
+      const releaseWakeLock = keepScreenAwakeDuringPairing();
       let resumeAfterCapture = false;
       try {
         setAudioSurveyError(null);
@@ -1524,8 +1560,9 @@ export const DemodProvider: React.FC<{ children: React.ReactNode }> = ({
         setAudioSurveyError(
           error instanceof Error ? error.message : String(error),
         );
-        return null;
+        throw error;
       } finally {
+        releaseWakeLock();
         releaseActiveAcquisition();
         if (resumeAfterCapture && resumeRunner && audioSurveyJob) {
           void trackAudioSurveyRun(
@@ -1875,7 +1912,8 @@ export const DemodProvider: React.FC<{ children: React.ReactNode }> = ({
   );
 
   useEffect(() => {
-    if (!captureStatus) return;
+    if (!captureStatus || !analysisSession.jobId ||
+        captureStatus.jobId !== analysisSession.jobId) return;
 
     if (
       captureStatus.status === "started" &&
@@ -1930,7 +1968,7 @@ export const DemodProvider: React.FC<{ children: React.ReactNode }> = ({
         };
       });
     }
-  }, [captureStatus, analysisSession.state]);
+  }, [captureStatus, analysisSession.state, analysisSession.jobId]);
 
   useEffect(() => {
     const captureOrAnalysisActive =
@@ -2003,8 +2041,10 @@ export const DemodProvider: React.FC<{ children: React.ReactNode }> = ({
 
       clearAnalysis();
 
+      const jobId = `ref_${type}_${Date.now()}`;
       setAnalysisSession({
         state: "starting",
+        jobId,
         type,
         durationS,
         sampleRateHz: state.sampleRateHz,
@@ -2018,7 +2058,6 @@ export const DemodProvider: React.FC<{ children: React.ReactNode }> = ({
 
       // Capture flow: request a real encrypted reference capture from the
       // backend; completion arrives via the websocket captureStatus stream.
-      const jobId = `ref_${type}_${Date.now()}`;
       const fragments = [
         {
           minFreq: referenceCaptureRange.min,
@@ -2078,6 +2117,8 @@ export const DemodProvider: React.FC<{ children: React.ReactNode }> = ({
       analysisSession,
       demodQualityStatus,
       setDemodQualityStatus,
+      captureAlignmentWarning,
+      setCaptureAlignmentWarning,
       selectedBaseline,
       setSelectedBaseline,
       visionPreset,
@@ -2125,6 +2166,7 @@ export const DemodProvider: React.FC<{ children: React.ReactNode }> = ({
       audioPlayback,
       analysisSession,
       demodQualityStatus,
+      captureAlignmentWarning,
       selectedBaseline,
       visionPreset,
       startAnalysis,

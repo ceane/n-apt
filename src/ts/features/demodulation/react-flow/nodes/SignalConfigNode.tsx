@@ -39,6 +39,7 @@ import {
 } from "@n-apt/app/infrastructure/visualization/sourceSignalDisplay";
 
 const QUALITY_FRAME_PUBLISH_INTERVAL_MS = 100;
+const QUALITY_DELIVERY_WARNING_DELAY_MS = 400;
 let isSignalConfigModuleHotReplacing = false;
 if (import.meta.hot) {
   import.meta.hot.dispose(() => {
@@ -86,14 +87,16 @@ const toCaptureQualityFrame = ({
     return null;
   }
 
+  const receivedAtMs = Date.now();
   return {
+    receivedAtMs,
     sourceId: selectedSourceId,
     streamEpoch: frame.stream_epoch!,
     sequence: frame.sequence!,
     timestampMs:
       typeof frame.timestamp === "number" && Number.isFinite(frame.timestamp)
         ? frame.timestamp
-        : Date.now(),
+        : receivedAtMs,
     status: "receiving",
     sampleRateHz: frame.sample_rate!,
     centerFrequencyHz: frame.center_frequency_hz!,
@@ -224,12 +227,18 @@ export const SignalConfigNode: React.FC<SignalConfigNodeProps> = ({ data }) => {
         (roleSource.id === selectedSourceId && manualVisualizerPaused) ||
         (roleSource.id === activeSourceId && websocketPaused)),
   );
+  const qualitySourceId = roleSource?.id;
+  const qualityOptionsRevision = appliedStreamOptions?.optionsRevision;
+  const qualityStreamEpoch = appliedStreamOptions?.streamEpoch;
+  const qualityFftSize = appliedRxOptions?.fftSize ?? roleSource?.sdr.settings.fft_size;
+  const qualityFftWindow =
+    appliedRxOptions?.fftWindow ?? roleSource?.sdr.settings.fft_window ?? spectrum.fftWindow;
   const qualityFrameWindowScope = [
-    roleSource?.id ?? "no-source",
-    appliedStreamOptions?.optionsRevision ?? "no-revision",
-    appliedStreamOptions?.streamEpoch ?? "no-epoch",
-    appliedRxOptions?.fftSize ?? roleSource?.sdr.settings.fft_size ?? "no-fft",
-    appliedRxOptions?.fftWindow ?? roleSource?.sdr.settings.fft_window ?? spectrum.fftWindow,
+    qualitySourceId ?? "no-source",
+    qualityOptionsRevision ?? "no-revision",
+    qualityStreamEpoch ?? "no-epoch",
+    qualityFftSize ?? "no-fft",
+    qualityFftWindow,
   ].join(":");
   const initialQualityFrameWindow = getCaptureQualityFrameWindow(
     qualityFrameWindowScope,
@@ -387,12 +396,12 @@ export const SignalConfigNode: React.FC<SignalConfigNodeProps> = ({ data }) => {
         ? `${latest.sourceId}:${latest.streamEpoch}:${latest.sequence}`
         : null;
       setQualityFrames([...qualityFrameHistoryRef.current]);
+      setQualityNowTimestampMs(Date.now());
     }
-    setQualityNowTimestampMs(Date.now());
 
     if (
       data.sourceRole === "tx" ||
-      !roleSource?.id ||
+      !qualitySourceId ||
       sourceMode !== "live" ||
       sourcePaused ||
       !sourceReceiving
@@ -400,17 +409,6 @@ export const SignalConfigNode: React.FC<SignalConfigNodeProps> = ({ data }) => {
       return;
     }
 
-    const selectedId = roleSource.id;
-    const appliedRevision = appliedStreamOptions?.optionsRevision;
-    const appliedEpoch = appliedStreamOptions?.streamEpoch;
-    const appliedOptions = appliedRxOptions;
-    const fftSize =
-      appliedOptions?.fftSize ?? roleSource.sdr.settings.fft_size;
-    const fftWindow =
-      appliedOptions?.fftWindow ??
-      roleSource.sdr.settings.fft_window ??
-      spectrum.fftWindow;
-    const fallbackFrameStatus = sourceReceiving ? "receiving" : sourceStatus;
     const publishPendingFrames = () => {
       qualityFramePublishTimerRef.current = null;
       setQualityFrames([...qualityFrameHistoryRef.current]);
@@ -418,34 +416,39 @@ export const SignalConfigNode: React.FC<SignalConfigNodeProps> = ({ data }) => {
     };
 
     const unsubscribe = subscribeRawIqFrameArrivals((value) => {
-      const frameValue = Array.isArray(value) ? value[value.length - 1] : value;
-      if (!frameValue || typeof frameValue !== "object") return;
-      const frame = frameValue as Partial<IqRawFrame>;
-      if (
-        appliedRevision !== undefined &&
-        typeof frame.options_revision === "number" &&
-        (frame.options_revision !== appliedRevision ||
-          (appliedEpoch !== undefined && frame.stream_epoch !== appliedEpoch))
-      ) {
-        return;
+      let appended = false;
+      for (const frameValue of Array.isArray(value) ? value : [value]) {
+        if (!frameValue || typeof frameValue !== "object") continue;
+        const frame = frameValue as Partial<IqRawFrame>;
+        if (
+          qualityOptionsRevision !== undefined &&
+          typeof frame.options_revision === "number" &&
+          (frame.options_revision !== qualityOptionsRevision ||
+            (qualityStreamEpoch !== undefined && frame.stream_epoch !== qualityStreamEpoch))
+        ) {
+          continue;
+        }
+
+        const qualityFrame = toCaptureQualityFrame({
+          value: frameValue,
+          selectedSourceId: qualitySourceId,
+          sourceStatus: "receiving",
+          fftSize: qualityFftSize,
+          fftWindow: qualityFftWindow,
+        });
+        if (!qualityFrame) continue;
+
+        const key = `${qualityFrame.sourceId}:${qualityFrame.streamEpoch}:${qualityFrame.sequence}`;
+        if (lastQualityFrameKeyRef.current === key) continue;
+        lastQualityFrameKeyRef.current = key;
+        qualityFrameHistoryRef.current = appendCaptureQualityFrameWindow(
+          qualityFrameHistoryRef.current,
+          qualityFrame,
+        );
+        appended = true;
       }
+      if (!appended) return;
 
-      const qualityFrame = toCaptureQualityFrame({
-        value: frameValue,
-        selectedSourceId: selectedId,
-        sourceStatus: fallbackFrameStatus,
-        fftSize,
-        fftWindow,
-      });
-      if (!qualityFrame) return;
-
-      const key = `${qualityFrame.sourceId}:${qualityFrame.streamEpoch}:${qualityFrame.sequence}`;
-      if (lastQualityFrameKeyRef.current === key) return;
-      lastQualityFrameKeyRef.current = key;
-      qualityFrameHistoryRef.current = appendCaptureQualityFrameWindow(
-        qualityFrameHistoryRef.current,
-        qualityFrame,
-      );
       rememberCaptureQualityFrameWindow(
         qualityFrameWindowScope,
         qualityFrameHistoryRef.current,
@@ -469,32 +472,46 @@ export const SignalConfigNode: React.FC<SignalConfigNodeProps> = ({ data }) => {
       }
     };
   }, [
-    appliedRxOptions,
-    appliedStreamOptions,
     data.sourceRole,
+    qualityFftSize,
+    qualityFftWindow,
     qualityFrameWindowScope,
-    roleSource?.id,
-    roleSource?.sdr.settings.fft_size,
-    roleSource?.sdr.settings.fft_window,
+    qualityOptionsRevision,
+    qualitySourceId,
+    qualityStreamEpoch,
     sourceMode,
     sourcePaused,
     sourceReceiving,
-    spectrum.fftWindow,
   ]);
 
   React.useEffect(() => {
     const latestFrame = qualityFrames[qualityFrames.length - 1];
     if (!latestFrame || sourcePaused) return;
-    const staleAtMs =
-      latestFrame.timestampMs +
-      DEMODULATION_QUALITY_PROFILE.maximumFrameGapMs +
-      QUALITY_FRAME_PUBLISH_INTERVAL_MS;
-    if (qualityNowTimestampMs >= staleAtMs) return;
-    const timeout = window.setTimeout(
-      () => setQualityNowTimestampMs(Date.now()),
-      Math.max(1, staleAtMs - qualityNowTimestampMs),
-    );
-    return () => window.clearTimeout(timeout);
+    let timeout: number | undefined;
+    const checkFreshness = () => {
+      window.clearTimeout(timeout);
+      if (document.hidden) return;
+      const history = qualityFrameHistoryRef.current;
+      const latest = history[history.length - 1];
+      if (!latest) return;
+      const now = Date.now();
+      const staleAtMs =
+        (latest.receivedAtMs ?? latest.timestampMs) +
+        DEMODULATION_QUALITY_PROFILE.maximumFrameGapMs +
+        QUALITY_FRAME_PUBLISH_INTERVAL_MS;
+      if (now < staleAtMs) {
+        timeout = window.setTimeout(checkFreshness, staleAtMs - now);
+      } else if (qualityNowTimestampMs < staleAtMs) {
+        setQualityFrames([...history]);
+        setQualityNowTimestampMs(now);
+      }
+    };
+    checkFreshness();
+    document.addEventListener("visibilitychange", checkFreshness);
+    return () => {
+      window.clearTimeout(timeout);
+      document.removeEventListener("visibilitychange", checkFreshness);
+    };
   }, [qualityFrames, qualityNowTimestampMs, sourcePaused]);
 
   const demodQuality = React.useMemo(() => evaluateCaptureQuality({
@@ -540,24 +557,50 @@ export const SignalConfigNode: React.FC<SignalConfigNodeProps> = ({ data }) => {
     settings.fftFrameRate,
     settings.maxFrameRate,
   ]);
+  const qualityStatus = React.useMemo(() => ({
+    fit: demodQuality.fit,
+    reasons: demodQuality.reasons,
+  }), [demodQuality.fit, demodQuality.reasons]);
+  const latestQualityStatusRef = React.useRef(qualityStatus);
+  latestQualityStatusRef.current = qualityStatus;
+  const publishedQualityScopeRef = React.useRef(qualityFrameWindowScope);
+  const qualitySourceAvailable =
+    sourceReceiving && !sourcePaused && Boolean(wsConnection.isConnected) &&
+    sourceStatus !== "stale" && sourceStatus !== "error";
   React.useEffect(() => {
-    if (data.sourceRole === "tx") {
-      if (lastPublishedQualityStatusRef.current !== "none") {
-        lastPublishedQualityStatusRef.current = "none";
-        setDemodQualityStatus(null);
-      }
+    const publish = () => {
+      const status = data.sourceRole === "tx" ? null : latestQualityStatusRef.current;
+      const signature = JSON.stringify(status);
+      if (lastPublishedQualityStatusRef.current === signature) return;
+      lastPublishedQualityStatusRef.current = signature;
+      setDemodQualityStatus(status);
+    };
+
+    const scopeChanged = publishedQualityScopeRef.current !== qualityFrameWindowScope;
+    publishedQualityScopeRef.current = qualityFrameWindowScope;
+    if (data.sourceRole === "tx" || scopeChanged || !qualitySourceAvailable ||
+        qualityStatus.fit === "ready" || lastPublishedQualityStatusRef.current === null) {
+      publish();
       return;
     }
 
-    const status = {
-      fit: demodQuality.fit,
-      reasons: demodQuality.reasons,
+    // Allow a short scheduling hiccup to recover before showing a warning.
+    let timeout: number | undefined;
+    const scheduleWarning = () => {
+      window.clearTimeout(timeout);
+      if (!document.hidden) {
+        timeout = window.setTimeout(() => {
+          if (!document.hidden) publish();
+        }, QUALITY_DELIVERY_WARNING_DELAY_MS);
+      }
     };
-    const signature = JSON.stringify(status);
-    if (lastPublishedQualityStatusRef.current === signature) return;
-    lastPublishedQualityStatusRef.current = signature;
-    setDemodQualityStatus(status);
-  }, [data.sourceRole, demodQuality.fit, demodQuality.reasons, setDemodQualityStatus]);
+    scheduleWarning();
+    document.addEventListener("visibilitychange", scheduleWarning);
+    return () => {
+      window.clearTimeout(timeout);
+      document.removeEventListener("visibilitychange", scheduleWarning);
+    };
+  }, [data.sourceRole, qualityFrameWindowScope, qualitySourceAvailable, qualityStatus.fit, setDemodQualityStatus]);
   React.useEffect(
     () => () => {
       if (isSignalConfigModuleHotReplacing) return;

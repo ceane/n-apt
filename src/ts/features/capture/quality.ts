@@ -56,6 +56,7 @@ export interface CaptureQualityFrame {
   streamEpoch: number;
   sequence: number;
   timestampMs: number;
+  receivedAtMs?: number;
   status: string;
   sampleRateHz: number;
   centerFrequencyHz: number;
@@ -239,8 +240,14 @@ export function evaluateCaptureQuality(input: CaptureQualityInput): CaptureQuali
   const retainedEnd = latest?.retainedEndBin ?? latest?.fftSize ?? 0;
   const visibleBins = frameValid ? Math.max(0, retainedEnd - retainedStart) : null;
   const visibleFraction = frameValid && latest ? (visibleBins ?? 0) / latest.fftSize : null;
-  const stale = !!latest && (nowTimestampMs - latest.timestampMs > profile.maximumFrameGapMs || latest.timestampMs > nowTimestampMs + profile.maximumFrameGapMs);
-  if (stale) reasons.push('Latest observed frame is stale.');
+  // Source timestamps measure acquisition cadence. The receipt clock measures
+  // delivery freshness without treating buffered or differently clocked I/Q as idle.
+  const freshnessTimestampMs = latest?.receivedAtMs ?? latest?.timestampMs;
+  const stale = freshnessTimestampMs !== undefined &&
+    Math.abs(nowTimestampMs - freshnessTimestampMs) > profile.maximumFrameGapMs;
+  if (stale) reasons.push(latest?.receivedAtMs === undefined
+    ? 'Latest observed frame is stale.'
+    : 'No recent I/Q frames were delivered to this page.');
   if (latest && profile.minimumAnalysisFftSize && latest.fftSize < profile.minimumAnalysisFftSize) reasons.push(`Observed FFT size must be at least ${profile.minimumAnalysisFftSize}.`);
   if (effectiveResolutionHz !== null && profile.maximumEffectiveResolutionHz && effectiveResolutionHz > profile.maximumEffectiveResolutionHz) reasons.push(`Observed effective resolution exceeds ${profile.maximumEffectiveResolutionHz} Hz.`);
   if (visibleBins !== null && profile.minimumVisibleBins && visibleBins < profile.minimumVisibleBins) reasons.push(`Too few visible bins: ${visibleBins}; profile requires ${profile.minimumVisibleBins}.`);
@@ -257,13 +264,24 @@ export function evaluateCaptureQuality(input: CaptureQualityInput): CaptureQuali
     gaps.push(current.timestampMs - previous.timestampMs);
   }
   const maxGapMs = gaps.length ? Math.max(...gaps) : null;
+  const gapLimitExceeded = maxGapMs !== null && maxGapMs > profile.maximumFrameGapMs;
+  const toleratesIsolatedDeliveryGap =
+    profile.id === 'demodulation' && !profile.requireRawIqContinuity;
+  const frameGapBlocksReadiness = gapLimitExceeded &&
+    (!toleratesIsolatedDeliveryGap ||
+      gaps.filter((gap) => gap > profile.maximumFrameGapMs).length > 1);
   const observedFrameRateHz = gaps.length ? 1000 / (gaps.reduce((sum, value) => sum + value, 0) / gaps.length) : null;
   const deliveryLossless = configured.temporalResolution === 'lossless' && !stale && !reordered && !epochChanged && sequenceGapCount === 0 &&
     (profile.maximumFrameGapMs <= 0 || maxGapMs === null || maxGapMs <= profile.maximumFrameGapMs);
   if (reordered) reasons.push('Observed frame ordering is invalid.');
   if (epochChanged) reasons.push('Observed stream epoch changed.');
-  if (sequenceGapCount > 0) reasons.push(`Observed ${sequenceGapCount} missing frame sequence(s).`);
-  if (maxGapMs !== null && maxGapMs > profile.maximumFrameGapMs) reasons.push(`Observed frame gap ${maxGapMs} ms exceeds ${profile.maximumFrameGapMs} ms.`);
+  // Readiness is a preview of delivery. A single skipped sequence does not
+  // block demodulation if frame timing still meets the profile. The paired
+  // recorder checks continuity independently in the captured I/Q.
+  const sequenceGapBlocksReadiness =
+    sequenceGapCount > (toleratesIsolatedDeliveryGap ? 1 : 0);
+  if (sequenceGapBlocksReadiness) reasons.push(`Observed ${sequenceGapCount} missing frame sequence(s).`);
+  if (frameGapBlocksReadiness) reasons.push(`Observed frame gap ${maxGapMs} ms exceeds ${profile.maximumFrameGapMs} ms.`);
   if (profile.minimumObservedFrameRateHz && observedFrameRateHz !== null && observedFrameRateHz < profile.minimumObservedFrameRateHz) reasons.push(`Observed cadence is below ${profile.minimumObservedFrameRateHz} FPS.`);
   if (profile.requireRawIqContinuity && latest && latest.rawIqByteCount !== undefined && latest.rawIqByteCount !== latest.acquiredSampleCount * 2) reasons.push('Raw I/Q payload does not match its full acquired sample count.');
   if (profile.requireRawIqContinuity && frames.length > 1 && !deliveryLossless) reasons.push('Continuous raw I/Q delivery is required.');
@@ -281,7 +299,7 @@ export function evaluateCaptureQuality(input: CaptureQualityInput): CaptureQuali
     (latest !== null && profile.minimumAnalysisFftSize !== undefined && latest.fftSize < profile.minimumAnalysisFftSize) ||
     (effectiveResolutionHz !== null && profile.maximumEffectiveResolutionHz !== undefined && effectiveResolutionHz > profile.maximumEffectiveResolutionHz) ||
     (visibleBins !== null && profile.minimumVisibleBins !== undefined && visibleBins < profile.minimumVisibleBins) ||
-    reordered || epochChanged || sequenceGapCount > 0 || (maxGapMs !== null && maxGapMs > profile.maximumFrameGapMs) ||
+    reordered || epochChanged || sequenceGapBlocksReadiness || frameGapBlocksReadiness ||
     (profile.minimumObservedFrameRateHz !== undefined && observedFrameRateHz !== null && observedFrameRateHz < profile.minimumObservedFrameRateHz) ||
     (profile.requireRawIqContinuity && latest?.rawIqByteCount !== undefined && latest.rawIqByteCount !== latest.acquiredSampleCount * 2);
   const fit: QualityFit = hardFailure ? 'unmet' : !latest || capability === 'unknown' || (profile.minimumObservedFrameRateHz !== undefined && frames.length < 2) ? 'awaiting-observation' : 'ready';
