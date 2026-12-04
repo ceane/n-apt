@@ -8,6 +8,7 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use hmac::{Hmac, KeyInit as MacKeyInit, Mac};
 use pbkdf2::pbkdf2_hmac;
 use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::sync::OnceLock;
@@ -671,6 +672,21 @@ pub(crate) fn parse_bounded_json_value(
   Ok(value)
 }
 
+/// Validate bounded JSON structure, then deserialize it into the requested owned type.
+pub(crate) fn deserialize_bounded_json<T>(
+  bytes: &[u8],
+  max_bytes: usize,
+) -> Result<T, String>
+where
+  T: serde::de::DeserializeOwned,
+{
+  drop(parse_bounded_json_value(bytes, max_bytes)?);
+  let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+  let value = T::deserialize(&mut deserializer).map_err(|error| error.to_string())?;
+  deserializer.end().map_err(|error| error.to_string())?;
+  Ok(value)
+}
+
 /// Locate only the integrity field in the indexed trailer, never a label or sample.
 pub fn capture_digest_range(
   bytes: &[u8],
@@ -701,7 +717,7 @@ pub fn verify_capture_integrity(
     return Err("capture integrity trailer exceeds size limit".into());
   }
   let trailer: serde_json::Value =
-    serde_json::from_slice(json).map_err(|e| e.to_string())?;
+    deserialize_bounded_json(json, MAX_CAPTURE_TRAILER_JSON_BYTES)?;
   verify_capture_integrity_with_trailer(bytes, trailer_start, &trailer)
 }
 
