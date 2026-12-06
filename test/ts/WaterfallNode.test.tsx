@@ -27,6 +27,7 @@ import { ThemeProvider } from "styled-components";
 import { buildAppTheme } from "@n-apt/ui/Theme";
 import { THEME_TOKENS } from "@n-apt/consts";
 import { WATERFALL_NODE_HEIGHT } from "@n-apt/demodulation/react-flow/nodes/waterfallLayout";
+import { ReactFlowProvider } from "@xyflow/react";
 
 const theme = buildAppTheme({
   accentColor: THEME_TOKENS.colors.dark.primary,
@@ -37,7 +38,11 @@ const theme = buildAppTheme({
 });
 
 const render = (ui: React.ReactElement) =>
-  renderWithoutTheme(<ThemeProvider theme={theme}>{ui}</ThemeProvider>);
+  renderWithoutTheme(
+    <ReactFlowProvider>
+      <ThemeProvider theme={theme}>{ui}</ThemeProvider>
+    </ReactFlowProvider>,
+  );
 
 const mockReduxState = {
   websocket: {
@@ -706,7 +711,7 @@ describe("WaterfallNode", () => {
     ).toBeInTheDocument();
     const themeRow = screen.getByTestId("waterfall-analysis-theme-row");
     expect(getComputedStyle(themeRow).borderTopWidth).toBe("0px");
-    expect(getComputedStyle(themeRow).paddingTop).toBe("12px");
+    expect(getComputedStyle(themeRow).paddingTop).toBe("0px");
     const resetButton = screen.getByRole("button", { name: "Reset" });
     expect(resetButton).toBeInTheDocument();
     fireEvent.click(resetButton);

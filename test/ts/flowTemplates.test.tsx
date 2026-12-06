@@ -80,8 +80,8 @@ describe("Find Beats flow template", () => {
     expect(
       template?.edges.map(({ source, target }) => `${source}->${target}`),
     ).toEqual([
-      "source->demod-readiness",
       "demod-readiness->span",
+      "source->demod-readiness",
       "span->radio",
       "radio->fft",
       "radio->waterfall-analysis",

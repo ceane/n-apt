@@ -2,6 +2,7 @@ import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import { TestWrapper } from "./testUtils";
+import { ReactFlowProvider } from "@xyflow/react";
 
 jest.mock("@n-apt/shared/ui/loadEncryptedMlModule", () => ({
   loadEncryptedMlModule: jest.fn(() =>
@@ -62,7 +63,9 @@ describe("encrypted demod readiness adapter", () => {
 
     render(
       <TestWrapper>
-        <DemodReadinessNode data={{ label: "Demod Readiness" }} />
+        <ReactFlowProvider>
+          <DemodReadinessNode data={{ label: "Demod Readiness" }} />
+        </ReactFlowProvider>
       </TestWrapper>,
     );
 

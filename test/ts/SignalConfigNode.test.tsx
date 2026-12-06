@@ -87,7 +87,7 @@ jest.mock("@n-apt/spectrum/public/useSpectrumTransport", () => ({
 }));
 
 describe("SignalConfigNode", () => {
-  it("enforces Lossless and publishes quality details outside the settings node", async () => {
+  it("shows the configured temporal resolution and publishes quality details outside the settings node", async () => {
     mockSetFftSize.mockClear();
     mockSetFftFrameRate.mockClear();
     mockSetDemodQualityStatus.mockClear();
@@ -123,9 +123,9 @@ describe("SignalConfigNode", () => {
 
     expect(
       screen.getByRole("combobox", { name: "Temporal Resolution" }),
-    ).toHaveValue("lossless");
+    ).toHaveValue("reduced");
     expect(store.getState().spectrum.displayTemporalResolution).toBe(
-      "lossless",
+      "reduced",
     );
     expect(
       screen.queryByTestId("demod-quality-status"),

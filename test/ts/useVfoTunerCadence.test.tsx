@@ -1,7 +1,17 @@
 import { act, renderHook } from "@testing-library/react";
 import { useVfoTuner } from "@n-apt/demodulation/react-flow/nodes/useVfoTuner";
 
-jest.mock("@n-apt/redux", () => ({ useAppDispatch: () => jest.fn() }));
+jest.mock("@n-apt/redux", () => ({
+  useAppDispatch: () => jest.fn(),
+  useAppSelector: (selector: (state: unknown) => unknown) =>
+    selector({
+      spectrum: {
+        maxVizZoom: 32_768,
+        vizZoomLimitMode: "fft-bin",
+        fftSize: 32_768,
+      },
+    }),
+}));
 
 it("keeps zoom and pan local when nodes use the same source", () => {
   const tuneHardware = jest.fn();

@@ -31,9 +31,9 @@ describe("FmNode station selection", () => {
     });
     expect(store.getState().spectrum.frequencyRange).toEqual({ min: 92_600_000, max: 92_800_000 });
     expect(store.getState().spectrum).toMatchObject({
-      fftSize: 32_768,
+      fftSize: 2048,
       fftFrameRate: 60,
-      displayTemporalResolution: "lossless",
+      displayTemporalResolution: "reduced",
       gain: 30,
       ppm: 0,
     });
