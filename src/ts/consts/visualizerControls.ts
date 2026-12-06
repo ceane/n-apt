@@ -7,7 +7,9 @@ export const FRONTEND_VISUALIZER_DEFAULTS = {
   zoom: 1,
   zoomFloor: 1,
   zoomFloorPan: 0,
-  maxZoom: 1125,
+  // The default FFT has 32,768 bins. One-bin horizontal resolution is the
+  // useful zoom ceiling; active views clamp this to their own FFT size.
+  maxZoom: 32_768,
   powerScale: "dB" as VisualizerPowerScale,
   dbLimits: {
     dB: { min: -120, max: 0 },
@@ -17,7 +19,7 @@ export const FRONTEND_VISUALIZER_DEFAULTS = {
 
 export const VISUALIZER_MAX_ZOOM_LIMITS = {
   min: 100,
-  max: 10_000,
+  max: 1_048_576,
   step: 25,
 } as const;
 

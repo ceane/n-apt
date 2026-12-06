@@ -72,6 +72,7 @@ export interface GpuSpikeAnalysis {
 }
 export type PowerScale = "dB" | "dBm";
 export type SourceMode = "live" | "file";
+export type VizZoomLimitMode = "fft-bin" | "arbitrary";
 
 export interface TxSafetyResult {
   sourceId: string;
@@ -168,6 +169,7 @@ export interface LocalSpectrumState {
   powerScale: PowerScale;
   vizZoom: number;
   maxVizZoom: number;
+  vizZoomLimitMode: VizZoomLimitMode;
   vizZoomFloor: number;
   vizZoomFloorPan: number;
   autoZoomStability: boolean;
@@ -222,6 +224,7 @@ const LIVE_CONTROL_DEFAULTS = {
   powerScale: "dB" as const,
   vizZoom: FRONTEND_VISUALIZER_DEFAULTS.zoom,
   maxVizZoom: FRONTEND_VISUALIZER_DEFAULTS.maxZoom,
+  vizZoomLimitMode: "fft-bin" as const,
   vizZoomFloor: FRONTEND_VISUALIZER_DEFAULTS.zoomFloor,
   vizZoomFloorPan: FRONTEND_VISUALIZER_DEFAULTS.zoomFloorPan,
   autoZoomStability: true,
@@ -610,6 +613,13 @@ const spectrumSlice = createSlice({
       );
       state.maxVizZoom = maxZoom;
       state.vizZoom = Math.min(state.vizZoom, maxZoom);
+    },
+
+    setVizZoomLimitMode: (
+      state,
+      action: PayloadAction<VizZoomLimitMode>,
+    ) => {
+      state.vizZoomLimitMode = action.payload;
     },
 
     setVizZoomFloor: (state, action: PayloadAction<number>) => {
@@ -1126,6 +1136,7 @@ export const {
   setPowerScale,
   setVizZoom,
   setMaxVizZoom,
+  setVizZoomLimitMode,
   setVizZoomFloor,
   setVizZoomFloorPan,
   setAutoZoomStability,

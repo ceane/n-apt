@@ -54,6 +54,10 @@ interface FFTNodeProps {
     fftWaterfallDetached?: boolean;
     fftWaterfallCanPair?: boolean;
     fftWaterfallDisplayRange?: FrequencyRange;
+    fftWaterfallBinSubset?: {
+      mode: "none" | "interleaved";
+      parity: "odd" | "even";
+    };
     sourceRole?: "rx" | "tx";
     sourceBindingGroup?: string;
   };
@@ -738,6 +742,8 @@ const FFTNodeComponent: React.FC<FFTNodeProps> = ({ id, data }) => {
             isPaired ? WATERFALL_ANALYSIS_COLUMN_GAP : undefined
           }
           hideNodePreviewVfo={isPaired}
+          waterfallThemeAffectsSpectrum={isPaired}
+          displayBinSubset={isPaired ? data.fftWaterfallBinSubset : undefined}
           canvasResolutionScale={1}
           onSpectrumFrame={publishSpectrumFrame}
           onRenderableFrameChange={handleRenderableFrameChange}

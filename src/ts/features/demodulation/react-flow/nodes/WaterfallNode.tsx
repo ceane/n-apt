@@ -109,7 +109,8 @@ interface WaterfallNodeProps {
 const PairedFFTDisplayRangeSync: React.FC<{
   pairId: string;
   range: FrequencyRange;
-}> = ({ pairId, range }) => {
+  binSubset: WaterfallBinSubset;
+}> = ({ pairId, range, binSubset }) => {
   const { setNodes } = useReactFlow();
 
   useEffect(() => {
@@ -122,10 +123,15 @@ const PairedFFTDisplayRangeSync: React.FC<{
       const fftDisplayRange = fftNode?.data.fftWaterfallDisplayRange as
         | FrequencyRange
         | undefined;
+      const fftBinSubset = fftNode?.data.fftWaterfallBinSubset as
+        | WaterfallBinSubset
+        | undefined;
       if (
         !fftNode ||
         (fftDisplayRange?.min === range.min &&
-          fftDisplayRange?.max === range.max)
+          fftDisplayRange?.max === range.max &&
+          fftBinSubset?.mode === binSubset.mode &&
+          fftBinSubset?.parity === binSubset.parity)
       ) {
         return nodes;
       }
@@ -133,12 +139,16 @@ const PairedFFTDisplayRangeSync: React.FC<{
         node.id === fftNode.id
           ? {
               ...node,
-              data: { ...node.data, fftWaterfallDisplayRange: range },
+              data: {
+                ...node.data,
+                fftWaterfallDisplayRange: range,
+                fftWaterfallBinSubset: binSubset,
+              },
             }
           : node,
       );
     });
-  }, [pairId, range.max, range.min, setNodes]);
+  }, [binSubset.mode, binSubset.parity, pairId, range.max, range.min, setNodes]);
 
   return null;
 };
@@ -775,6 +785,7 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
     (() => HTMLCanvasElement | null) | null
   >(null);
   const waterfallOverlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pairedSnapshotCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const setWaterfallCanvas = useCallback((canvas: HTMLCanvasElement | null) => {
     waterfallCanvasRef.current = canvas;
   }, []);
@@ -1071,7 +1082,7 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
   const frequencyRange = useMemo(
     () =>
       getWaterfallNodeDisplayRange({
-        analysisOptions: isAnalysisNode,
+        analysisOptions: isAnalysisNode && !pairAttached,
         requestedRange: requestedFrequencyRange,
         sourceRange: sourceFrequencyRange,
         allowNegativeFrequencies,
@@ -1079,6 +1090,7 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
     [
       allowNegativeFrequencies,
       isAnalysisNode,
+      pairAttached,
       requestedFrequencyRange,
       sourceFrequencyRange,
     ],
@@ -1087,6 +1099,7 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
   // shared with the phase waterfall node; see useVfoTuner.
   const {
     zoom: waterfallZoom,
+    maxZoom: waterfallMaxZoom,
     setZoom: setWaterfallZoom,
     panHz: waterfallPanHz,
     setPanHz: setWaterfallPanHz,
@@ -1286,9 +1299,134 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
     min: historyCenter + historyOffset - visibleSpan / 2,
     max: historyCenter + historyOffset + visibleSpan / 2,
   };
-  const displayZoomedFrequencyRange = isAnalysisNode
-    ? analysisVisibleRange
-    : zoomedFrequencyRange;
+  const displayZoomedFrequencyRange =
+    isAnalysisNode && !pairAttached ? analysisVisibleRange : zoomedFrequencyRange;
+
+  const usesImmutableAnalysisHistory = isAnalysisNode && !pairAttached;
+
+  const getPairedSnapshotCanvas = useCallback(() => {
+    if (!pairAttached || !data.fftWaterfallPairId) return null;
+    const fftNodeRoot = document
+      .getElementById(`fft-waterfall-snapshot-${data.fftWaterfallPairId}`)
+      ?.closest(".react-flow__node");
+    const spectrumCanvas = fftNodeRoot?.querySelector<HTMLCanvasElement>(
+      '[data-testid="fft-spectrum-gpu-canvas"]',
+    );
+    const waterfallCanvas =
+      waterfallCaptureCanvasGetterRef.current?.() ?? waterfallCanvasRef.current;
+    if (!spectrumCanvas || !waterfallCanvas) return null;
+
+    const spectrum =
+      (
+        spectrumCanvas as HTMLCanvasElement & {
+          _lastFrameCanvas?: HTMLCanvasElement;
+        }
+      )._lastFrameCanvas ?? spectrumCanvas;
+    const waterfall =
+      (
+        waterfallCanvas as HTMLCanvasElement & {
+          _lastFrameCanvas?: HTMLCanvasElement;
+        }
+      )._lastFrameCanvas ?? waterfallCanvas;
+    const width = Math.max(1, spectrum.width, waterfall.width);
+    const axisHeight = Math.max(36, Math.round(width * 0.035));
+    const height = spectrum.height + axisHeight + waterfall.height;
+    const output =
+      pairedSnapshotCanvasRef.current ?? document.createElement("canvas");
+    if (output.width !== width) output.width = width;
+    if (output.height !== height) output.height = height;
+    pairedSnapshotCanvasRef.current = output;
+    const context = output.getContext("2d");
+    if (!context) return null;
+    context.fillStyle = "#f8fafc";
+    context.fillRect(0, 0, width, height);
+    context.drawImage(spectrum, 0, 0, width, spectrum.height);
+
+    const drawOverlay = (
+      overlay: HTMLCanvasElement | null | undefined,
+      top: number,
+      panelHeight: number,
+      composite: GlobalCompositeOperation = "source-over",
+    ) => {
+      if (!overlay || overlay.width === 0 || overlay.height === 0) return;
+      context.save();
+      context.globalCompositeOperation = composite;
+      context.drawImage(overlay, 0, top, width, panelHeight);
+      context.restore();
+    };
+    drawOverlay(
+      fftNodeRoot?.querySelector<HTMLCanvasElement>(
+        '[data-testid="fft-spectrum-pattern-overlay"]',
+      ),
+      0,
+      spectrum.height,
+      "difference",
+    );
+    drawOverlay(
+      fftNodeRoot?.querySelector<HTMLCanvasElement>(
+        '[data-testid="fft-spectrum-marker-overlay"]',
+      ),
+      0,
+      spectrum.height,
+    );
+
+    const waterfallTop = spectrum.height + axisHeight;
+    context.drawImage(waterfall, 0, waterfallTop, width, waterfall.height);
+    drawOverlay(
+      waterfallOverlayCanvasRef.current,
+      waterfallTop,
+      waterfall.height,
+      "difference",
+    );
+    const rangeSpan = Math.max(
+      1,
+      displayZoomedFrequencyRange.max - displayZoomedFrequencyRange.min,
+    );
+    const vfoX = Math.max(
+      0,
+      Math.min(
+        width,
+        ((vfoDisplayCenterFrequencyHz - displayZoomedFrequencyRange.min) /
+          rangeSpan) *
+          width,
+      ),
+    );
+    context.strokeStyle = "#00cfff";
+    context.lineWidth = Math.max(1, width / 1200);
+    context.beginPath();
+    context.moveTo(vfoX, 0);
+    context.lineTo(vfoX, height);
+    context.stroke();
+    context.fillStyle = "#f8fafc";
+    const label = formatMiniVfoFrequency(vfoDisplayCenterFrequencyHz);
+    context.font = `600 ${Math.max(11, Math.round(width * 0.014))}px monospace`;
+    const labelWidth = context.measureText(label).width + 20;
+    const labelLeft = Math.max(
+      0,
+      Math.min(width - labelWidth, vfoX - labelWidth / 2),
+    );
+    context.fillRect(
+      labelLeft,
+      spectrum.height + 5,
+      labelWidth,
+      axisHeight - 10,
+    );
+    context.fillStyle = "#0f172a";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillText(
+      label,
+      labelLeft + labelWidth / 2,
+      spectrum.height + axisHeight / 2,
+    );
+    return output;
+  }, [
+    data.fftWaterfallPairId,
+    displayZoomedFrequencyRange.max,
+    displayZoomedFrequencyRange.min,
+    pairAttached,
+    vfoDisplayCenterFrequencyHz,
+  ]);
 
   const { snapshotControl } = useNodeFastSnapshot({
     frequencyRange: isAnalysisNode
@@ -1308,6 +1446,7 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
       | undefined,
     persistNodeData,
     waterfallCanvasRef,
+    getCaptureCanvas: pairAttached ? getPairedSnapshotCanvas : undefined,
     getWaterfallCaptureCanvas: () =>
       waterfallCaptureCanvasGetterRef.current?.() ?? null,
     waterfallOverlayCanvasRef,
@@ -1403,6 +1542,7 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
             selectionStartX: zoomBox.start.x,
             selectionEndX: zoomBox.end.x,
             allowNegativeFrequencies,
+            maxZoom: waterfallMaxZoom,
           });
           setWaterfallZoom(nextView.zoom);
           setWaterfallPanHz(nextView.panHz);
@@ -1482,14 +1622,14 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
     );
   };
   const transformedDisplayWaveform = displayWaveform
-    ? isAnalysisNode
+    ? usesImmutableAnalysisHistory
       ? transformWaveform(displayWaveform)
       : accretiveTransformRef.current(displayWaveform)
     : displayWaveform;
   const rowTransformRef = useRef<
     (row: Float32Array, frame?: WaterfallSourceFrame) => Float32Array
   >(transformWaveform);
-  rowTransformRef.current = isAnalysisNode
+  rowTransformRef.current = usesImmutableAnalysisHistory
     ? (row, frame) => {
         const transformed = transformWaveform(row);
         const frameSpan = frame?.sampleRateHz ?? historySpan;
@@ -1526,6 +1666,7 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
         <PairedFFTDisplayRangeSync
           pairId={data.fftWaterfallPairId}
           range={displayZoomedFrequencyRange}
+          binSubset={binSubset}
         />
       )}
       {pairAttached && pairSnapshotTarget && id
@@ -1578,7 +1719,9 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
         data-iq-length={liveFrame?.iq_data?.length ?? 0}
         data-waveform-length={waveform?.length ?? 0}
       >
-        {id && (data.waterfallOptions || data.analysisOptions) && (
+        {id &&
+          !pairAttached &&
+          (data.waterfallOptions || data.analysisOptions) && (
           <FFTWaterfallPairControl
             id={id}
             role="waterfall"
@@ -1719,7 +1862,7 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
               />
             )}
             <FIFOWaterfall
-              key={`${timelineKey}:${waterfallSessionKey}:${waterfallDbMin}:${waterfallDbMax}:${binSubset.mode}:${binSubset.parity}:${isAnalysisNode ? `${historyCenter}:${historySpan}` : ""}`}
+              key={`${timelineKey}:${waterfallSessionKey}:${waterfallDbMin}:${waterfallDbMax}:${usesImmutableAnalysisHistory ? `${historyCenter}:${historySpan}` : ""}`}
               width={WATERFALL_NODE_WIDTH - WATERFALL_CONTROL_RAIL_WIDTH}
               height={WATERFALL_NODE_HEIGHT}
               waveform={
@@ -1741,11 +1884,13 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
               placeholderSourceLabel={data.label}
               placeholderState={filePlaceholderState}
               waterfallHistoryFill={
-                isAnalysisNode ? "immutable" : "accretive"
+                usesImmutableAnalysisHistory ? "immutable" : "accretive"
               }
-              historyZoom={isAnalysisNode ? historySpan / visibleSpan : 1}
+              historyZoom={
+                usesImmutableAnalysisHistory ? historySpan / visibleSpan : 1
+              }
               historyPan={
-                isAnalysisNode
+                usesImmutableAnalysisHistory
                   ? historyOffset / historySpan
                   : 0
               }
@@ -1793,6 +1938,7 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
                       selectionStartX: zoomBox.start.x,
                       selectionEndX: zoomBox.end.x,
                       allowNegativeFrequencies,
+                      maxZoom: waterfallMaxZoom,
                     });
                     const label = formatMiniVfoFrequency(
                       (preview.visibleRange.min + preview.visibleRange.max) / 2,

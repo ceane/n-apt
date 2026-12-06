@@ -1,4 +1,4 @@
-import React, { useCallback } from "react";
+import React, { useCallback, useEffect } from "react";
 import { useNodes, useReactFlow, type Node } from "@xyflow/react";
 import styled from "styled-components";
 
@@ -27,12 +27,13 @@ const isOrphanedPairNode = (candidate: Node, nodes: Node[]): boolean => {
   );
 };
 const getAttachedFftHeight = (fftNode: Node): number => {
-  const measuredHeight =
-    (fftNode as Node & { measured?: { height?: number } }).measured?.height ??
-    400;
   const element = document.querySelector<HTMLElement>(
     `[data-nodeid="${CSS.escape(fftNode.id)}"]`,
   );
+  const measuredHeight =
+    element?.offsetHeight ??
+    (fftNode as Node & { measured?: { height?: number } }).measured?.height ??
+    400;
   if (!element) return measuredHeight;
 
   const style = window.getComputedStyle(element);
@@ -93,6 +94,82 @@ export const FFTWaterfallPairControl: React.FC<{
 }) => {
   const nodes = useNodes();
   const { setNodes } = useReactFlow();
+  const fftNode = nodes.find(
+    (node) =>
+      node.id === id &&
+      (node.data as PairNodeData).fftWaterfallPairId === pairId &&
+      (node.data as PairNodeData).fftWaterfallPairRole === "fft",
+  );
+  const waterfallNode = pairId
+    ? nodes.find(
+        (node) =>
+          (node.data as PairNodeData).fftWaterfallPairId === pairId &&
+          (node.data as PairNodeData).fftWaterfallPairRole === "waterfall",
+      )
+    : undefined;
+
+  // Saved templates and older workspaces can retain a waterfall position from
+  // the FFT's detached height. Once the attached styles have rendered, keep the
+  // waterfall flush with the FFT's actual React Flow box and at the same x.
+  useEffect(() => {
+    if (
+      role !== "fft" ||
+      detached ||
+      !pairId ||
+      !fftNode ||
+      !waterfallNode
+    ) {
+      return;
+    }
+
+    const fftElement = document.querySelector<HTMLElement>(
+      `.react-flow__node[data-id="${CSS.escape(id)}"]`,
+    );
+    if (!fftElement) return;
+
+    const syncWaterfallPosition = () => {
+      const height = fftElement.offsetHeight;
+      if (height <= 0) return;
+      setNodes((currentNodes) => {
+        const currentFftNode = currentNodes.find((node) => node.id === id);
+        const currentWaterfallNode = currentNodes.find(
+          (node) =>
+            (node.data as PairNodeData).fftWaterfallPairId === pairId &&
+            (node.data as PairNodeData).fftWaterfallPairRole === "waterfall",
+        );
+        if (!currentFftNode || !currentWaterfallNode) return currentNodes;
+
+        const x = currentFftNode.position.x;
+        const y = currentFftNode.position.y + height;
+        if (
+          Math.abs(currentWaterfallNode.position.x - x) < 0.5 &&
+          Math.abs(currentWaterfallNode.position.y - y) < 0.5
+        ) {
+          return currentNodes;
+        }
+        return currentNodes.map((node) =>
+          node.id === currentWaterfallNode.id
+            ? { ...node, position: { x, y } }
+            : node,
+        );
+      });
+    };
+
+    syncWaterfallPosition();
+    const observer = new ResizeObserver(syncWaterfallPosition);
+    observer.observe(fftElement);
+    return () => observer.disconnect();
+  }, [
+    detached,
+    fftNode?.position.x,
+    fftNode?.position.y,
+    id,
+    pairId,
+    role,
+    setNodes,
+    waterfallNode?.position.x,
+    waterfallNode?.position.y,
+  ]);
   const hasMatchingPair = Boolean(
     pairId &&
       nodes.some(

@@ -20,6 +20,7 @@ import { VISUALIZER_PADDING, VISUALIZER_GAP } from "@n-apt/consts";
 import { getVisualizerDefaultDbLimits } from "@n-apt/consts/visualizerControls";
 import {
   clampVizZoom,
+  getFrequencyResolutionLimitedMaxZoom,
   getRetunedVizPanForZoomChange,
   getStableVizPanForZoomChange,
 } from "@n-apt/spectrum/public/visualizationZoom";
@@ -128,9 +129,21 @@ const FFTAndWaterfall = forwardRef<FFTCanvasHandle, FFTAndWaterfallProps>(
     const vizZoomFloorPan = useAppSelector(
       (reduxState) => reduxState.spectrum.vizZoomFloorPan,
     );
-    const maxVizZoom = useAppSelector(
+    const configuredMaxVizZoom = useAppSelector(
       (reduxState) => reduxState.spectrum.maxVizZoom,
     );
+    const configuredFftSize = useAppSelector(
+      (reduxState) => reduxState.spectrum.fftSize,
+    );
+    const vizZoomLimitMode = useAppSelector(
+      (reduxState) => reduxState.spectrum.vizZoomLimitMode,
+    );
+    const maxVizZoom = getFrequencyResolutionLimitedMaxZoom({
+      sampleRateHz: props.frequencyRange.max - props.frequencyRange.min,
+      fftSize: props.fftSize ?? configuredFftSize,
+      configuredMaxZoom: props.maxVizZoom ?? configuredMaxVizZoom,
+      mode: vizZoomLimitMode,
+    });
     const showTxSlider = useAppSelector(
       (reduxState) => reduxState.spectrum.showTxSlider ?? true,
     );
@@ -417,6 +430,9 @@ const FFTAndWaterfall = forwardRef<FFTCanvasHandle, FFTAndWaterfallProps>(
     const zoom = props.vizZoom ?? 1;
     const zoomFloor = props.vizZoomFloor ?? 1;
     const pan = props.vizPanOffset ?? 0;
+    useEffect(() => {
+      if (zoom > maxVizZoom) props.onVizZoomChange?.(maxVizZoom);
+    }, [maxVizZoom, props.onVizZoomChange, zoom]);
     const resetFrequencyRangeRef = useRef({ ...props.frequencyRange });
     useEffect(() => {
       if (zoom <= 1.0001) {

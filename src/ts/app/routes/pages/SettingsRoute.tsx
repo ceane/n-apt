@@ -24,6 +24,7 @@ import {
   setTunerAGC,
   setRtlAGC,
   setMaxVizZoom,
+  setVizZoomLimitMode,
   setMirrorIqBasebandBelowZero,
   setSmootherWaterfall,
   setWaterfallHistoryFill,
@@ -242,6 +243,58 @@ const NumberInput = styled.input`
   }
 `;
 
+const ZoomLimitDetailRow = styled(SettingsRow)`
+  width: calc(100% - 18px);
+  margin-left: 18px;
+  padding-block: 6px;
+  border-left: 2px solid ${(props) => props.theme.borderHover};
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+
+  ${RowLabel} {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  ${RowControl} {
+    flex: 1 1 0;
+  }
+`;
+
+const ZoomResolutionInline = styled.span`
+  font-family: ${(props) => props.theme.typography.mono};
+  font-size: 10px;
+  color: ${(props) => props.theme.textPrimary};
+  text-align: right;
+  white-space: nowrap;
+`;
+
+const ZoomResolutionRow = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-left: 28px;
+  width: calc(100% - 28px);
+  padding-block: 4px;
+  box-sizing: border-box;
+`;
+
+const ZoomResolutionLabel = styled.span`
+  font-size: 10px;
+  color: ${(props) => props.theme.textSecondary};
+`;
+
+const ZoomLimitControls = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 6px;
+`;
+
+const ZoomLimitInput = styled(NumberInput)`
+  width: 100px;
+`;
+
 const FrameRateControl = styled.div`
   display: flex;
   align-items: center;
@@ -411,6 +464,16 @@ const SdrSettingsSection: React.FC = () => {
   );
   const signalsDefaults = useAppSelector((s) => s.websocket.signalsDefaults);
   const activeSourceDerived = useAppSelector(selectActiveSourceDerivedState);
+  const fftSampleRateHz =
+    Number.isFinite(state.sampleRateHz) && state.sampleRateHz > 0
+      ? state.sampleRateHz
+      : 0;
+  const activeFftSize =
+    Number.isFinite(state.fftSize) && state.fftSize > 0 ? state.fftSize : 0;
+  const fftFrequencyResolutionHz =
+    fftSampleRateHz > 0 && activeFftSize > 0
+      ? fftSampleRateHz / activeFftSize
+      : 0;
   const backendPpm =
     isRtlSdrDevice({
       deviceKind: activeSourceDerived.deviceProfile?.kind,
@@ -806,7 +869,7 @@ const SdrSettingsSection: React.FC = () => {
         </SettingsRow>
       </SectionGrid>
 
-      <SettingsSubsectionTitle>Frontend defaults</SettingsSubsectionTitle>
+      <SettingsSubsectionTitle>Visualizer Side Controls</SettingsSubsectionTitle>
       <SectionGrid>
         <SettingsRow label={<SettingLabel>Starting dB range</SettingLabel>}>
           <ReadOnlyValue>
@@ -819,20 +882,56 @@ const SdrSettingsSection: React.FC = () => {
         <SettingsRow label={<SettingLabel>Starting zoom</SettingLabel>}>
           <ReadOnlyValue>{FRONTEND_VISUALIZER_DEFAULTS.zoom}x</ReadOnlyValue>
         </SettingsRow>
-        <SettingsRow label={<SettingLabel>Maximum zoom</SettingLabel>}>
-          <NumberInput
-            aria-label="Maximum zoom"
-            type="number"
-            min={VISUALIZER_MAX_ZOOM_LIMITS.min}
-            max={VISUALIZER_MAX_ZOOM_LIMITS.max}
-            step={VISUALIZER_MAX_ZOOM_LIMITS.step}
-            value={state.maxVizZoom}
-            onChange={(event) => {
-              const value = Number(event.target.value);
-              if (Number.isFinite(value)) dispatch(setMaxVizZoom(value));
-            }}
-          />
+        <SettingsRow label={<SettingLabel>Zoom limit</SettingLabel>}>
+          <SettingSelect
+            aria-label="Zoom limit mode"
+            value={state.vizZoomLimitMode}
+            onChange={(event) =>
+              dispatch(
+                setVizZoomLimitMode(
+                  event.target.value as "fft-bin" | "arbitrary",
+                ),
+              )
+            }
+          >
+            <option value="fft-bin">Lowest (FFT bin)</option>
+            <option value="arbitrary">Arbitrary (limited by FFT bin)</option>
+          </SettingSelect>
         </SettingsRow>
+        {state.vizZoomLimitMode === "arbitrary" && (
+          <ZoomLimitDetailRow label={<SettingLabel>Maximum zoom</SettingLabel>}>
+            <ZoomLimitControls>
+              <ZoomLimitInput
+                aria-label="Maximum zoom"
+                type="number"
+                min={VISUALIZER_MAX_ZOOM_LIMITS.min}
+                max={VISUALIZER_MAX_ZOOM_LIMITS.max}
+                step={VISUALIZER_MAX_ZOOM_LIMITS.step}
+                value={state.maxVizZoom}
+                onChange={(event) => {
+                  const value = Number(event.target.value);
+                  if (Number.isFinite(value)) dispatch(setMaxVizZoom(value));
+                }}
+              />
+              <span aria-hidden="true">×</span>
+            </ZoomLimitControls>
+          </ZoomLimitDetailRow>
+        )}
+        <ZoomResolutionRow>
+          <ZoomResolutionLabel>Maximum frequency resolution</ZoomResolutionLabel>
+          <ZoomResolutionInline>
+            {fftFrequencyResolutionHz > 0 && fftSampleRateHz > 0
+              ? `${formatFrequency(fftFrequencyResolutionHz, {
+                  precisionKHz: 2,
+                  precisionMHz: 2,
+                  trimTrailingZeros: true,
+                })} @ ${formatFrequency(fftSampleRateHz, {
+                  precisionMHz: 3,
+                  trimTrailingZeros: true,
+                })} / ${activeFftSize.toLocaleString()}`
+              : "Waiting for sample rate / FFT size"}
+          </ZoomResolutionInline>
+        </ZoomResolutionRow>
         <SettingsRow label={<SettingLabel>Maximum frame rate</SettingLabel>}>
           <NumberInput
             aria-label="Frontend maximum frame rate"
