@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
-import { useAppDispatch } from "@n-apt/redux";
+import { useAppDispatch, useAppSelector } from "@n-apt/redux";
 import { setFrequencyRange } from "@n-apt/redux/slices/spectrumSlice";
 import { sendFrequencyRange } from "@n-apt/redux/thunks/websocketThunks";
 import { clampCenteredFrequencyRange } from "@n-apt/math/frequency";
 import { mapDisplayFrequencyToSource } from "@n-apt/math/basebandMirror";
 import type { FrequencyRange } from "@n-apt/consts/types";
-import { resolveTypedCenterFrequencyView } from "@n-apt/spectrum/public/visualizationZoom";
+import {
+  getFrequencyResolutionLimitedMaxZoom,
+  resolveTypedCenterFrequencyView,
+} from "@n-apt/spectrum/public/visualizationZoom";
 import {
   createDeviceOptionScheduler,
   type DeviceOptionScheduler,
@@ -68,6 +71,7 @@ const frequencyRangesEqual = (left: FrequencyRange, right: FrequencyRange) =>
 
 export interface VfoTuner {
   zoom: number;
+  maxZoom: number;
   setZoom: React.Dispatch<React.SetStateAction<number>>;
   panHz: number;
   setPanHz: React.Dispatch<React.SetStateAction<number>>;
@@ -136,6 +140,19 @@ export const useVfoTuner = ({
   onViewChange,
 }: VfoTunerOptions): VfoTuner => {
   const dispatch = useAppDispatch();
+  const configuredMaxVizZoom = useAppSelector(
+    (state) => state.spectrum.maxVizZoom,
+  );
+  const vizZoomLimitMode = useAppSelector(
+    (state) => state.spectrum.vizZoomLimitMode,
+  );
+  const fftSize = useAppSelector((state) => state.spectrum.fftSize);
+  const maxVizZoom = getFrequencyResolutionLimitedMaxZoom({
+    sampleRateHz: frequencyRange.max - frequencyRange.min,
+    fftSize,
+    configuredMaxZoom: configuredMaxVizZoom,
+    mode: vizZoomLimitMode,
+  });
 
   const [zoom, setZoom] = useState(() =>
     Number.isFinite(initialView?.zoom) ? Math.max(1, initialView!.zoom!) : 1,
@@ -261,6 +278,10 @@ export const useVfoTuner = ({
     }
   }, [frequencyRange.min, frequencyRange.max]);
 
+  useEffect(() => {
+    setZoom((currentZoom) => Math.min(currentZoom, maxVizZoom));
+  }, [maxVizZoom]);
+
   const rangeMin = frequencyRange.min;
   const rangeMax = frequencyRange.max;
   const rangeCenter = (rangeMin + rangeMax) / 2;
@@ -346,6 +367,7 @@ export const useVfoTuner = ({
         requestedCenterHz: frequency,
         currentZoom: zoom,
         allowNegativeFrequencies,
+        maxZoom: maxVizZoom,
       });
       if (!view) return;
 
@@ -367,6 +389,7 @@ export const useVfoTuner = ({
       isLocked,
       rangeMax,
       rangeMin,
+      maxVizZoom,
       tuneVfo,
       zoom,
       zoomPanEnabled,
@@ -462,13 +485,14 @@ export const useVfoTuner = ({
         currentDistancePx:
           pinchStart.distancePx * Math.pow(Math.max(0, distanceRatio), 0.1),
         allowNegativeFrequencies,
+        maxZoom: maxVizZoom,
       });
       setZoom(nextView.zoom);
       setPanHz(nextView.panHz);
       event.preventDefault();
       event.stopPropagation();
     },
-    [allowNegativeFrequencies, vfoFrequencyRange],
+    [allowNegativeFrequencies, maxVizZoom, vfoFrequencyRange],
   );
 
   const onPointerEndCapture = useCallback(
@@ -523,6 +547,7 @@ export const useVfoTuner = ({
           startDistancePx: 100,
           currentDistancePx: 100 * scale,
           allowNegativeFrequencies,
+          maxZoom: maxVizZoom,
         });
         setZoom(nextView.zoom);
         setPanHz(nextView.panHz);
@@ -549,6 +574,7 @@ export const useVfoTuner = ({
     [
       allowNegativeFrequencies,
       isLocked,
+      maxVizZoom,
       tuneVfo,
       vfoFrequency,
       vfoFrequencyRange,
@@ -663,6 +689,7 @@ export const useVfoTuner = ({
 
   return {
     zoom,
+    maxZoom: maxVizZoom,
     setZoom,
     panHz,
     setPanHz,

@@ -53,13 +53,14 @@ describe("Find Beats flow template", () => {
     ]);
   });
 
-  it("builds Try N-APT Audio as Span with FFT and Waterfall Analysis into Radio", () => {
+  it("builds Try N-APT Audio from Span and Radio into paired displays", () => {
     const template = flowTemplates.find(({ id }) => id === "apt-audio");
 
     expect(template).toBeDefined();
     expect(template?.label).toBe("Try N-APT Audio");
     expect(template?.nodes.map(({ id }) => id)).toEqual([
       "source",
+      "demod-readiness",
       "span",
       "fft",
       "waterfall-analysis",
@@ -71,16 +72,19 @@ describe("Find Beats flow template", () => {
       expect.objectContaining({
         waterfallOptions: true,
         analysisOptions: true,
+        fftWaterfallPairId: "apt-audio-spectrum",
+        fftWaterfallPairRole: "waterfall",
+        fftWaterfallDetached: false,
       }),
     );
     expect(
       template?.edges.map(({ source, target }) => `${source}->${target}`),
     ).toEqual([
-      "source->span",
-      "span->fft",
-      "span->waterfall-analysis",
-      "fft->radio",
-      "waterfall-analysis->radio",
+      "demod-readiness->span",
+      "source->demod-readiness",
+      "span->radio",
+      "radio->fft",
+      "radio->waterfall-analysis",
     ]);
   });
 });

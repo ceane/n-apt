@@ -86,7 +86,10 @@ import {
 import {
   resolveMirroredTuning,
 } from "@n-apt/math/basebandMirror";
-import { resolveTypedCenterFrequencyView } from "@n-apt/spectrum/public/visualizationZoom";
+import {
+  getFrequencyResolutionLimitedMaxZoom,
+  resolveTypedCenterFrequencyView,
+} from "@n-apt/spectrum/public/visualizationZoom";
 
 const NOTES_UI_ENABLED = false;
 
@@ -615,6 +618,12 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
     [txCenterFrequencyHz, txSampleRateHz],
   );
   const notesCollapsed = useAppSelector(selectNoteCardsCollapsed);
+  const configuredMaxVizZoom = useAppSelector(
+    (reduxState) => reduxState.spectrum.maxVizZoom,
+  );
+  const vizZoomLimitMode = useAppSelector(
+    (reduxState) => reduxState.spectrum.vizZoomLimitMode,
+  );
   const reduxDispatch = useAppDispatch();
   const {
     state,
@@ -1636,6 +1645,12 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
         requestedCenterHz: nextCenterFrequencyHz,
         currentZoom: state.vizZoom,
         allowNegativeFrequencies,
+        maxZoom: getFrequencyResolutionLimitedMaxZoom({
+          sampleRateHz: state.frequencyRange.max - state.frequencyRange.min,
+          fftSize: state.fftSize,
+          configuredMaxZoom: configuredMaxVizZoom,
+          mode: vizZoomLimitMode,
+        }),
       });
       if (!view) return;
       if (view.retuned) {
@@ -1647,6 +1662,8 @@ export const SpectrumRoute: React.FC<SpectrumRouteProps> = ({
     [
       handleFrequencyRangeChange,
       allowNegativeFrequencies,
+      configuredMaxVizZoom,
+      vizZoomLimitMode,
       isMockTxMonitorActive,
       setVizPanOffset,
       setVizZoom,

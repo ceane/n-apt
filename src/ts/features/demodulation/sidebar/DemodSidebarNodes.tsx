@@ -150,6 +150,19 @@ const availableNodes: DemodNodeLibraryItem[] = [
     },
   },
   {
+    id: "fft-waterfall",
+    type: "custom",
+    label: "FFT + Waterfall",
+    description: "Stack an FFT spectrum above its waterfall with one shared VFO",
+    icon: <Activity size={16} />,
+    position: { x: 400, y: 250 },
+    data: {
+      label: "FFT + Waterfall",
+      description: "Stacked spectrum and waterfall with one shared VFO",
+      fftWaterfallOptions: true,
+    },
+  },
+  {
     id: "waterfall",
     type: "custom",
     label: "Waterfall",

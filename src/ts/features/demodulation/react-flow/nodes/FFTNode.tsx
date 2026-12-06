@@ -37,6 +37,12 @@ import {
 import { sourceBindingKey } from "@n-apt/redux/slices/sourceRoutingSlice";
 import { sourceSpectrumRuntime } from "@n-apt/app/infrastructure/visualization/sourceVisualizationRuntime";
 import { isTxStandbyPreviewSource } from "@n-apt/spectrum/public/liveSourceLifecycle";
+import { FFTWaterfallPairControl } from "@n-apt/demodulation/react-flow/nodes/FFTWaterfallPairControl";
+import {
+  WATERFALL_ANALYSIS_COLUMN_GAP,
+  WATERFALL_ANALYSIS_CONTROL_RAIL_WIDTH,
+  WATERFALL_ANALYSIS_NODE_WIDTH,
+} from "@n-apt/demodulation/react-flow/nodes/waterfallLayout";
 
 interface FFTNodeProps {
   id: string;
@@ -44,6 +50,14 @@ interface FFTNodeProps {
     fftOptions: boolean;
     label: string;
     showDemodOverlay?: boolean;
+    fftWaterfallPairId?: string;
+    fftWaterfallDetached?: boolean;
+    fftWaterfallCanPair?: boolean;
+    fftWaterfallDisplayRange?: FrequencyRange;
+    fftWaterfallBinSubset?: {
+      mode: "none" | "interleaved";
+      parity: "odd" | "even";
+    };
     sourceRole?: "rx" | "tx";
     sourceBindingGroup?: string;
   };
@@ -144,20 +158,45 @@ export const getFftNodeRoleRange = ({
   return fallbackRange ?? null;
 };
 
-const NodeWrapper = styled.div`
+const NodeWrapper = styled.div<{ $paired: boolean }>`
+  position: relative;
   display: flex;
   flex-direction: column;
-  width: 100%;
+  width: ${({ $paired }) =>
+    $paired ? `${WATERFALL_ANALYSIS_NODE_WIDTH}px` : "100%"};
   min-height: 400px;
   align-self: stretch;
   border-radius: 0;
   padding: 0;
-  min-width: 525px;
+  min-width: ${({ $paired }) =>
+    $paired ? `${WATERFALL_ANALYSIS_NODE_WIDTH}px` : "525px"};
   cursor: grab;
   overflow: hidden;
 `;
 
-const NodeTitle = styled.div`
+const NodeHeader = styled.div<{ $paired?: boolean }>`
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 36px;
+  padding: ${({ $paired }) => ($paired ? "0 160px 0 16px" : "0")};
+`;
+
+const PairedSnapshotTarget = styled.div`
+  display: flex;
+  flex: 1 1 auto;
+  justify-content: center;
+  align-items: center;
+  min-width: 0;
+
+  > * {
+    max-width: 100%;
+  }
+`;
+
+const NodeTitle = styled.div<{ $paired?: boolean }>`
   font-size: 12px;
   font-weight: 700;
   color: ${({ theme }) => theme.colors?.primary || "#00d4ff"};
@@ -166,7 +205,7 @@ const NodeTitle = styled.div`
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 10px 12px 0;
+  padding: ${({ $paired }) => ($paired ? "10px 0 0" : "10px 12px 0")};
 
   &::before {
     content: "";
@@ -178,14 +217,14 @@ const NodeTitle = styled.div`
   }
 `;
 
-const CanvasContainer = styled.div`
+const CanvasContainer = styled.div<{ $paired?: boolean }>`
   width: 100%;
   flex: 1;
   display: flex;
   flex-direction: column;
   min-height: 0;
   align-self: stretch;
-  padding: 8px 10px 10px;
+  padding: ${({ $paired }) => ($paired ? "8px 0 0" : "8px 10px 10px")};
   overflow: hidden;
   pointer-events: auto;
   cursor: grab;
@@ -624,10 +663,43 @@ const FFTNodeComponent: React.FC<FFTNodeProps> = ({ id, data }) => {
       txViewerSampleRateHz,
     ],
   );
+  const isPaired = Boolean(
+    data.fftWaterfallPairId && !data.fftWaterfallDetached,
+  );
+  const pairedDisplayRange = isPaired
+    ? data.fftWaterfallDisplayRange
+    : undefined;
+  const displayRange =
+    pairedDisplayRange ?? effectiveDisplayRange ?? { min: 0, max: 0 };
   return (
-    <NodeWrapper>
-      <NodeTitle>{data.label}</NodeTitle>
-      <CanvasContainer className="nodrag nopan" tabIndex={-1}>
+    <NodeWrapper $paired={isPaired}>
+      <NodeHeader $paired={isPaired}>
+        <NodeTitle $paired={isPaired}>
+          {data.fftWaterfallPairId && !data.fftWaterfallDetached
+            ? "FFT + WATERFALL"
+            : data.label}
+        </NodeTitle>
+        {isPaired && data.fftWaterfallPairId && (
+          <PairedSnapshotTarget
+            id={`fft-waterfall-snapshot-${data.fftWaterfallPairId}`}
+            data-testid="fft-waterfall-snapshot-target"
+          />
+        )}
+        {data.fftOptions && (
+          <FFTWaterfallPairControl
+            id={id}
+            role="fft"
+            pairId={data.fftWaterfallPairId}
+            detached={data.fftWaterfallDetached}
+            canPair={data.fftWaterfallCanPair}
+          />
+        )}
+      </NodeHeader>
+      <CanvasContainer
+        $paired={isPaired}
+        className="nodrag nopan"
+        tabIndex={-1}
+      >
         <FFTCanvas
           ref={fftRef}
           dataRef={renderDataRef}
@@ -635,8 +707,12 @@ const FFTNodeComponent: React.FC<FFTNodeProps> = ({ id, data }) => {
           pauseSnapshotEnabled={shouldRestorePausedFrameSnapshot({
             sourceMode,
           })}
-          frequencyRange={effectiveDisplayRange || { min: 0, max: 0 }}
-          centerFrequencyHz={currentCenterHz}
+          frequencyRange={displayRange}
+          centerFrequencyHz={
+            pairedDisplayRange
+              ? (pairedDisplayRange.min + pairedDisplayRange.max) / 2
+              : currentCenterHz
+          }
           activeSignalArea={activeSignalArea}
           isPaused={isPaused}
           isDeviceConnected={true}
@@ -659,20 +735,29 @@ const FFTNodeComponent: React.FC<FFTNodeProps> = ({ id, data }) => {
           snapshotGridPreference={true}
           compact={true}
           nodePreview={true}
+          nodePreviewRightRailWidth={
+            isPaired ? WATERFALL_ANALYSIS_CONTROL_RAIL_WIDTH : undefined
+          }
+          nodePreviewRightRailGap={
+            isPaired ? WATERFALL_ANALYSIS_COLUMN_GAP : undefined
+          }
+          hideNodePreviewVfo={isPaired}
+          waterfallThemeAffectsSpectrum={isPaired}
+          displayBinSubset={isPaired ? data.fftWaterfallBinSubset : undefined}
           canvasResolutionScale={1}
           onSpectrumFrame={publishSpectrumFrame}
           onRenderableFrameChange={handleRenderableFrameChange}
           awaitingDeviceData={!hasRenderableFrame}
           isIqRecordingActive={true}
           demodulationCenterFreqHz={
-            isSpanConnected
+            isPaired || isSpanConnected
               ? undefined // Don't pass demod center if span is connected (uses selectionRange)
               : data.showDemodOverlay
                 ? demodOverlayCenterHz
                 : undefined
           }
           demodulationRangeHz={
-            isSpanConnected
+            isPaired || isSpanConnected
               ? undefined
               : data.showDemodOverlay
                 ? demodOverlayRangeHz

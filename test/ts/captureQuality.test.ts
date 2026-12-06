@@ -59,7 +59,7 @@ it('reports configured versus observed mismatches, delivery gaps, stale frames a
   expect(unknown.observed.status).toBe('not-observed');
 });
 
-it('holds a transient delivery gap in the rolling readiness window until it ages out', () => {
+it('keeps an isolated gap in diagnostics after demodulation cadence recovers', () => {
   const appendFrame = Capture.appendCaptureQualityFrameWindow;
   let frames = base.frames;
   const delayedFrame = { ...base.frames[1], sequence: 11, timestampMs: 20_097 };
@@ -74,11 +74,13 @@ it('holds a transient delivery gap in the rolling readiness window until it ages
       timestampMs,
     });
   }
-  expect(Capture.evaluateCaptureQuality({
+  const recovered = Capture.evaluateCaptureQuality({
     ...base,
     frames,
     nowTimestampMs: frames[frames.length - 1].timestampMs,
-  }).fit).toBe('unmet');
+  });
+  expect(recovered.fit).toBe('ready');
+  expect(recovered.delivery.lossless).toBe(false);
 
   for (let index = 51; index <= 110; index++) {
     const timestampMs = delayedFrame.timestampMs + index * 20;

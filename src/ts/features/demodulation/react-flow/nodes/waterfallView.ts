@@ -67,6 +67,7 @@ export const getWaterfallZoomBoxView = ({
   selectionStartX,
   selectionEndX,
   allowNegativeFrequencies = false,
+  maxZoom = VISUALIZER_MAX_ZOOM,
 }: {
   hardwareRange: FrequencyRange;
   currentZoom: number;
@@ -74,6 +75,7 @@ export const getWaterfallZoomBoxView = ({
   selectionStartX: number;
   selectionEndX: number;
   allowNegativeFrequencies?: boolean;
+  maxZoom?: number;
 }): {
   zoom: number;
   panHz: number;
@@ -86,7 +88,7 @@ export const getWaterfallZoomBoxView = ({
     Math.abs(selectionEndX - selectionStartX),
   );
   const zoom = Math.min(
-    VISUALIZER_MAX_ZOOM,
+    maxZoom,
     Math.round((safeCurrentZoom / selectionSpan) * 1_000_000) / 1_000_000,
   );
   const hardwareCenter = (hardwareRange.min + hardwareRange.max) / 2;
@@ -195,6 +197,7 @@ export const getWaterfallPinchZoomView = ({
   startDistancePx,
   currentDistancePx,
   allowNegativeFrequencies = false,
+  maxZoom = VISUALIZER_MAX_ZOOM,
 }: {
   hardwareRange: FrequencyRange;
   startZoom: number;
@@ -202,13 +205,14 @@ export const getWaterfallPinchZoomView = ({
   startDistancePx: number;
   currentDistancePx: number;
   allowNegativeFrequencies?: boolean;
+  maxZoom?: number;
 }): { zoom: number; panHz: number } => {
   const fullSpan = hardwareRange.max - hardwareRange.min;
   const safeStartZoom = Math.max(1, startZoom);
   const zoom = Math.max(
     1,
     Math.min(
-      VISUALIZER_MAX_ZOOM,
+      maxZoom,
       safeStartZoom *
         (Math.max(1, currentDistancePx) / Math.max(1, startDistancePx)),
     ),

@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import styled from "styled-components";
+import React, { lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import styled, { keyframes } from "styled-components";
 import { useLocation } from "react-router";
-import { MainLayout } from "@n-apt/app/MainLayout";
+import { MainLayout, MainLayoutFullWidthSlotContext } from "@n-apt/app/MainLayout";
 import { PreferencesSidebar } from "@n-apt/settings/sidebar/SettingsSidebar";
 import { PREFERENCES_SECTIONS } from "@n-apt/settings/settingsSections";
 import { ThemeSection } from "@n-apt/settings/sidebar/ThemeSection";
@@ -24,6 +25,7 @@ import {
   setTunerAGC,
   setRtlAGC,
   setMaxVizZoom,
+  setVizZoomLimitMode,
   setMirrorIqBasebandBelowZero,
   setSmootherWaterfall,
   setWaterfallHistoryFill,
@@ -90,12 +92,8 @@ import {
 
 const PageContent = styled.div`
   flex: 1;
-  display: flex;
-  flex-direction: column;
-  overflow-y: auto;
-  overflow-x: hidden;
+  min-width: 0;
   padding: clamp(24px, 4vw, 56px);
-  box-sizing: border-box;
   background: ${(props) => props.theme.background};
   color: ${(props) => props.theme.textPrimary};
 `;
@@ -242,6 +240,58 @@ const NumberInput = styled.input`
   }
 `;
 
+const ZoomLimitDetailRow = styled(SettingsRow)`
+  width: calc(100% - 18px);
+  margin-left: 18px;
+  padding-block: 6px;
+  border-left: 2px solid ${(props) => props.theme.borderHover};
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+
+  ${RowLabel} {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  ${RowControl} {
+    flex: 1 1 0;
+  }
+`;
+
+const ZoomResolutionInline = styled.span`
+  font-family: ${(props) => props.theme.typography.mono};
+  font-size: 10px;
+  color: ${(props) => props.theme.textPrimary};
+  text-align: right;
+  white-space: nowrap;
+`;
+
+const ZoomResolutionRow = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-left: 28px;
+  width: calc(100% - 28px);
+  padding-block: 4px;
+  box-sizing: border-box;
+`;
+
+const ZoomResolutionLabel = styled.span`
+  font-size: 10px;
+  color: ${(props) => props.theme.textSecondary};
+`;
+
+const ZoomLimitControls = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 6px;
+`;
+
+const ZoomLimitInput = styled(NumberInput)`
+  width: 100px;
+`;
+
 const FrameRateControl = styled.div`
   display: flex;
   align-items: center;
@@ -269,13 +319,96 @@ const SectionGrid = styled.div`
 `;
 
 const PreferencesExtrasRoot = styled.footer`
+  width: 100%;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 32px;
   margin-top: 16px;
-  padding-top: 24px;
+  padding: clamp(24px, 4vw, 56px);
+  background: ${(props) => props.theme.background};
+  color: ${(props) => props.theme.textPrimary};
   border-top: 1px solid ${(props) => props.theme.border};
 `;
+
+const ExtrasTowerScene = lazy(() => import("@n-apt/three-d/ExtrasTowerScene"));
+
+const towerBounce = keyframes`
+  0%, 50%, 100% { transform: scale(1.08, 0.9); }
+  25% { transform: translateY(-18px) rotate(-10deg) scale(0.94, 1.08); }
+  75% { transform: translateY(-18px) rotate(10deg) scale(0.94, 1.08); }
+`;
+
+const ExtrasColumns = styled.div`
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+  @media (max-width: 640px) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+`;
+
+const ExtrasContent = styled.div`
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+`;
+
+const TowerDanceTrack = styled.div`
+  position: sticky;
+  bottom: 16px;
+  align-self: end;
+  min-height: 440px;
+  display: flex;
+  justify-content: center;
+  align-items: end;
+  overflow: hidden;
+
+  @media (max-width: 640px) {
+    position: static;
+  }
+`;
+
+const TowerDancer = styled.div`
+  width: min(100%, 320px);
+  height: 400px;
+  margin-bottom: 4px;
+  transform-origin: center bottom;
+
+  @media (prefers-reduced-motion: no-preference) {
+    animation: ${towerBounce} 1.2s ease-in-out infinite;
+  }
+`;
+
+const ExtrasTowerDance: React.FC = () => {
+  const trackRef = useRef<HTMLDivElement>(null);
+  const [isCellTower] = useState(() => Math.random() < 0.5);
+  const [dancing, setDancing] = useState(false);
+
+  useEffect(() => {
+    const track = trackRef.current;
+    if (!track || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(([entry]) => {
+      setDancing(entry.isIntersecting);
+    }, { threshold: 0.5 });
+    observer.observe(track);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <TowerDanceTrack ref={trackRef} aria-hidden="true">
+      {dancing && (
+        <Suspense fallback={null}>
+          <TowerDancer>
+            <ExtrasTowerScene isCellTower={isCellTower} />
+          </TowerDancer>
+        </Suspense>
+      )}
+    </TowerDanceTrack>
+  );
+};
 
 const Attribution = styled.div`
   font-size: 10px;
@@ -411,6 +544,16 @@ const SdrSettingsSection: React.FC = () => {
   );
   const signalsDefaults = useAppSelector((s) => s.websocket.signalsDefaults);
   const activeSourceDerived = useAppSelector(selectActiveSourceDerivedState);
+  const fftSampleRateHz =
+    Number.isFinite(state.sampleRateHz) && state.sampleRateHz > 0
+      ? state.sampleRateHz
+      : 0;
+  const activeFftSize =
+    Number.isFinite(state.fftSize) && state.fftSize > 0 ? state.fftSize : 0;
+  const fftFrequencyResolutionHz =
+    fftSampleRateHz > 0 && activeFftSize > 0
+      ? fftSampleRateHz / activeFftSize
+      : 0;
   const backendPpm =
     isRtlSdrDevice({
       deviceKind: activeSourceDerived.deviceProfile?.kind,
@@ -806,7 +949,7 @@ const SdrSettingsSection: React.FC = () => {
         </SettingsRow>
       </SectionGrid>
 
-      <SettingsSubsectionTitle>Frontend defaults</SettingsSubsectionTitle>
+      <SettingsSubsectionTitle>Visualizer Side Controls</SettingsSubsectionTitle>
       <SectionGrid>
         <SettingsRow label={<SettingLabel>Starting dB range</SettingLabel>}>
           <ReadOnlyValue>
@@ -819,20 +962,56 @@ const SdrSettingsSection: React.FC = () => {
         <SettingsRow label={<SettingLabel>Starting zoom</SettingLabel>}>
           <ReadOnlyValue>{FRONTEND_VISUALIZER_DEFAULTS.zoom}x</ReadOnlyValue>
         </SettingsRow>
-        <SettingsRow label={<SettingLabel>Maximum zoom</SettingLabel>}>
-          <NumberInput
-            aria-label="Maximum zoom"
-            type="number"
-            min={VISUALIZER_MAX_ZOOM_LIMITS.min}
-            max={VISUALIZER_MAX_ZOOM_LIMITS.max}
-            step={VISUALIZER_MAX_ZOOM_LIMITS.step}
-            value={state.maxVizZoom}
-            onChange={(event) => {
-              const value = Number(event.target.value);
-              if (Number.isFinite(value)) dispatch(setMaxVizZoom(value));
-            }}
-          />
+        <SettingsRow label={<SettingLabel>Zoom limit</SettingLabel>}>
+          <SettingSelect
+            aria-label="Zoom limit mode"
+            value={state.vizZoomLimitMode}
+            onChange={(event) =>
+              dispatch(
+                setVizZoomLimitMode(
+                  event.target.value as "fft-bin" | "arbitrary",
+                ),
+              )
+            }
+          >
+            <option value="fft-bin">Lowest (FFT bin)</option>
+            <option value="arbitrary">Arbitrary (limited by FFT bin)</option>
+          </SettingSelect>
         </SettingsRow>
+        {state.vizZoomLimitMode === "arbitrary" && (
+          <ZoomLimitDetailRow label={<SettingLabel>Maximum zoom</SettingLabel>}>
+            <ZoomLimitControls>
+              <ZoomLimitInput
+                aria-label="Maximum zoom"
+                type="number"
+                min={VISUALIZER_MAX_ZOOM_LIMITS.min}
+                max={VISUALIZER_MAX_ZOOM_LIMITS.max}
+                step={VISUALIZER_MAX_ZOOM_LIMITS.step}
+                value={state.maxVizZoom}
+                onChange={(event) => {
+                  const value = Number(event.target.value);
+                  if (Number.isFinite(value)) dispatch(setMaxVizZoom(value));
+                }}
+              />
+              <span aria-hidden="true">×</span>
+            </ZoomLimitControls>
+          </ZoomLimitDetailRow>
+        )}
+        <ZoomResolutionRow>
+          <ZoomResolutionLabel>Maximum frequency resolution</ZoomResolutionLabel>
+          <ZoomResolutionInline>
+            {fftFrequencyResolutionHz > 0 && fftSampleRateHz > 0
+              ? `${formatFrequency(fftFrequencyResolutionHz, {
+                  precisionKHz: 2,
+                  precisionMHz: 2,
+                  trimTrailingZeros: true,
+                })} @ ${formatFrequency(fftSampleRateHz, {
+                  precisionMHz: 3,
+                  trimTrailingZeros: true,
+                })} / ${activeFftSize.toLocaleString()}`
+              : "Waiting for sample rate / FFT size"}
+          </ZoomResolutionInline>
+        </ZoomResolutionRow>
         <SettingsRow label={<SettingLabel>Maximum frame rate</SettingLabel>}>
           <NumberInput
             aria-label="Frontend maximum frame rate"
@@ -1236,78 +1415,83 @@ const PreferencesExtrasSection: React.FC = () => {
   return (
     <PreferencesExtrasRoot>
       <SettingsSectionBlock data-settings-section="extras">
-        <SectionTitle>Extras</SectionTitle>
-        <Attribution>
-          <AttributionTitle>Attribution</AttributionTitle>
-          <AttributionRow>
-            <AttributionBadge>CC BY-SA</AttributionBadge>
-            <span>
-              Tower data provided by{" "}
-              <AttributionLink
-                href="https://opencellid.org/"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                OpenCellID
-              </AttributionLink>
-              .
-            </span>
-          </AttributionRow>
-          <AttributionDetail>
-            CC BY-SA 4.0 license. Not for commercial use without proper
-            licensing.
-          </AttributionDetail>
-          <AttributionSourceRow>
-            <AttributionBadge>SDR++</AttributionBadge>
-            <span>
-              Waterfall colormaps adapted from the{" "}
-              <AttributionLink
-                href="https://github.com/AlexandreRouma/SDRPlusPlus/tree/master/root/res/colormaps"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                SDR++ colormap collection
-              </AttributionLink>
-              .
-            </span>
-          </AttributionSourceRow>
-          <AttributionAuthorList aria-label="SDR++ waterfall colormap authors">
-            <AttributionAuthor>
-              <AttributionAuthorName>Youssef Touil</AttributionAuthorName>
-              <span> — Classic</span>
-            </AttributionAuthor>
-            <AttributionAuthor>
-              <AttributionAuthorName>Paul (PD0SWL)</AttributionAuthorName>
-              <span> — Classic Green</span>
-            </AttributionAuthor>
-            <AttributionAuthor>
-              <AttributionAuthorName>Ryzerth</AttributionAuthorName>
-              <span> — Electric, Grey Scale, WebSDR</span>
-            </AttributionAuthor>
-            <AttributionAuthor>
-              <AttributionAuthorName>csete</AttributionAuthorName>
-              <span> — GQRX</span>
-            </AttributionAuthor>
-            <AttributionAuthor>
-              <AttributionAuthorName>B.I.D.S.</AttributionAuthorName>
-              <span> — Inferno, Magma, Plasma, Viridis</span>
-            </AttributionAuthor>
-            <AttributionAuthor>
-              <AttributionAuthorName>Yaroslav Andrianov</AttributionAuthorName>
-              <span> — Smoke, Temper Colors, Vivid</span>
-            </AttributionAuthor>
-            <AttributionAuthor>
-              <AttributionAuthorName>Google AI</AttributionAuthorName>
-              <span> — Turbo</span>
-            </AttributionAuthor>
-          </AttributionAuthorList>
-        </Attribution>
+        <ExtrasColumns>
+          <ExtrasContent>
+            <SectionTitle>Extras</SectionTitle>
+            <Attribution>
+              <AttributionTitle>Attribution</AttributionTitle>
+              <AttributionRow>
+                <AttributionBadge>CC BY-SA</AttributionBadge>
+                <span>
+                  Tower data provided by{" "}
+                  <AttributionLink
+                    href="https://opencellid.org/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    OpenCellID
+                  </AttributionLink>
+                  .
+                </span>
+              </AttributionRow>
+              <AttributionDetail>
+                CC BY-SA 4.0 license. Not for commercial use without proper
+                licensing.
+              </AttributionDetail>
+              <AttributionSourceRow>
+                <AttributionBadge>SDR++</AttributionBadge>
+                <span>
+                  Waterfall colormaps adapted from the{" "}
+                  <AttributionLink
+                    href="https://github.com/AlexandreRouma/SDRPlusPlus/tree/master/root/res/colormaps"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    SDR++ colormap collection
+                  </AttributionLink>
+                  .
+                </span>
+              </AttributionSourceRow>
+              <AttributionAuthorList aria-label="SDR++ waterfall colormap authors">
+                <AttributionAuthor>
+                  <AttributionAuthorName>Youssef Touil</AttributionAuthorName>
+                  <span> — Classic</span>
+                </AttributionAuthor>
+                <AttributionAuthor>
+                  <AttributionAuthorName>Paul (PD0SWL)</AttributionAuthorName>
+                  <span> — Classic Green</span>
+                </AttributionAuthor>
+                <AttributionAuthor>
+                  <AttributionAuthorName>Ryzerth</AttributionAuthorName>
+                  <span> — Electric, Grey Scale, WebSDR</span>
+                </AttributionAuthor>
+                <AttributionAuthor>
+                  <AttributionAuthorName>csete</AttributionAuthorName>
+                  <span> — GQRX</span>
+                </AttributionAuthor>
+                <AttributionAuthor>
+                  <AttributionAuthorName>B.I.D.S.</AttributionAuthorName>
+                  <span> — Inferno, Magma, Plasma, Viridis</span>
+                </AttributionAuthor>
+                <AttributionAuthor>
+                  <AttributionAuthorName>Yaroslav Andrianov</AttributionAuthorName>
+                  <span> — Smoke, Temper Colors, Vivid</span>
+                </AttributionAuthor>
+                <AttributionAuthor>
+                  <AttributionAuthorName>Google AI</AttributionAuthorName>
+                  <span> — Turbo</span>
+                </AttributionAuthor>
+              </AttributionAuthorList>
+            </Attribution>
 
-        <LinkCardGrid $columns={3} data-columns="3" aria-label="Useful links">
-          {FOOTER_LINK_CARDS.map((card) => (
-            <LinkCardItemView key={card.title} {...card} />
-          ))}
-        </LinkCardGrid>
+            <LinkCardGrid $columns={3} data-columns="3" aria-label="Useful links">
+              {FOOTER_LINK_CARDS.map((card) => (
+                <LinkCardItemView key={card.title} {...card} />
+              ))}
+            </LinkCardGrid>
+          </ExtrasContent>
+          <ExtrasTowerDance />
+        </ExtrasColumns>
       </SettingsSectionBlock>
     </PreferencesExtrasRoot>
   );
@@ -1316,33 +1500,37 @@ const PreferencesExtrasSection: React.FC = () => {
 interface PreferencesRouteProps {
   /**
    * When provided, the shared app shell owns the MainLayout + PreferencesSidebar
-   * (so it persists across navigation) and PreferencesRoute renders only its
-   * page content, scrolling inside this container. When omitted, PreferencesRoute
-   * renders its own self-contained layout (used in isolation/tests).
+   * (so it persists across navigation) and owns the page-level scroll container.
+   * When omitted, PreferencesRoute renders its own self-contained layout (used
+   * in isolation/tests).
    */
   containerRef?: React.RefObject<HTMLDivElement | null>;
 }
 
-const PreferencesContent: React.FC<{
-  pageRef: React.RefObject<HTMLDivElement | null>;
-}> = ({ pageRef }) => (
-  <PageContent ref={pageRef}>
-    <PageInner>
-      <PageTitle>Preferences &amp; Extras</PageTitle>
-      <PageSubtitle>
-        App-wide preferences. I/Q Capture and Snapshot defaults are applied on
-        the visualizer page.
-      </PageSubtitle>
-      <ThemeSettingsSection />
-      <WaterfallSettingsSection />
-      <SdrSettingsSection />
-      <LoginSettingsSection />
-      <IqCaptureSettingsSection />
-      <SnapshotSettingsSection />
-      <PreferencesExtrasSection />
-    </PageInner>
-  </PageContent>
-);
+const PreferencesContent: React.FC = () => {
+  const extrasSlot = useContext(MainLayoutFullWidthSlotContext);
+
+  return (
+    <>
+      <PageContent>
+        <PageInner>
+          <PageTitle>Preferences &amp; Extras</PageTitle>
+          <PageSubtitle>
+            App-wide preferences. I/Q Capture and Snapshot defaults are applied on
+            the visualizer page.
+          </PageSubtitle>
+          <ThemeSettingsSection />
+          <WaterfallSettingsSection />
+          <SdrSettingsSection />
+          <LoginSettingsSection />
+          <IqCaptureSettingsSection />
+          <SnapshotSettingsSection />
+        </PageInner>
+      </PageContent>
+      {extrasSlot && createPortal(<PreferencesExtrasSection />, extrasSlot)}
+    </>
+  );
+};
 
 export const PreferencesRoute: React.FC<PreferencesRouteProps> = ({
   containerRef,
@@ -1353,7 +1541,7 @@ export const PreferencesRoute: React.FC<PreferencesRouteProps> = ({
     return <PreferencesRouteStandalone />;
   }
 
-  return <PreferencesContent pageRef={containerRef} />;
+  return <PreferencesContent />;
 };
 
 /** Self-contained preferences page: own MainLayout + sidebar + section scroll-spy. */
@@ -1368,6 +1556,8 @@ const PreferencesRouteStandalone: React.FC = () => {
 
   return (
     <MainLayout
+      fullPageScroll
+      scrollContainerRef={pageRef}
       sidebar={
         <PreferencesSidebar
           sections={PREFERENCES_SECTIONS}
@@ -1376,7 +1566,7 @@ const PreferencesRouteStandalone: React.FC = () => {
         />
       }
     >
-      <PreferencesContent pageRef={pageRef} />
+      <PreferencesContent />
     </MainLayout>
   );
 };

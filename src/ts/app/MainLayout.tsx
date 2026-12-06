@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { createContext, useState } from "react";
 import { memo } from "react";
 import styled from "styled-components";
 import { NAPTSidebarHeader } from "@n-apt/spectrum";
@@ -9,7 +9,7 @@ import { useLocation } from "react-router";
 import { useSidebarNavigationScroll } from "@n-apt/app/hooks/useSidebarNavigationScroll";
 import { AuthenticatedOnly } from "@n-apt/app/auth/AuthenticatedOnly";
 
-const NavigationContainer = memo(styled.nav`
+const NavigationContainer = memo(styled.nav<{ $fullPageScroll?: boolean }>`
   display: flex;
   flex-direction: column;
   width: ${(props) => `${props.theme.layout.sidebarWidth}px`};
@@ -24,6 +24,12 @@ const NavigationContainer = memo(styled.nav`
   overflow-x: visible;
   box-sizing: border-box;
   resize: horizontal;
+
+  ${(props) =>
+    props.$fullPageScroll &&
+    `
+      align-self: flex-start;
+    `}
 `);
 
 const SidebarContent = memo(styled.div`
@@ -35,17 +41,48 @@ const SidebarContent = memo(styled.div`
   );
 `);
 
-const MainLayoutContainer = memo(styled.div`
+const MainLayoutContainer = memo(styled.div<{ $fullPageScroll?: boolean }>`
   display: flex;
   width: 100%;
   height: 100vh;
   overflow: hidden;
   transition: all 0.3s ease;
+
+  ${(props) =>
+    props.$fullPageScroll &&
+    `
+      flex-direction: column;
+      overflow-y: auto;
+      overflow-x: hidden;
+    `}
 `);
 
-const StyledContentArea = memo(styled(ContentArea)`
-  position: relative;
+const MainLayoutRow = memo(styled.div`
+  display: flex;
+  flex: 0 0 auto;
+  width: 100%;
+  min-height: 100vh;
+  overflow: visible;
 `);
+
+const FullWidthLayoutSlot = styled.div`
+  flex: 0 0 auto;
+  width: 100%;
+`;
+
+const StyledContentArea = memo(styled(ContentArea)<{ $fullPageScroll?: boolean }>`
+  position: relative;
+
+  ${(props) =>
+    props.$fullPageScroll &&
+    `
+      overflow: visible;
+    `}
+`);
+
+export const MainLayoutFullWidthSlotContext = createContext<
+  HTMLDivElement | null
+>(null);
 
 interface MainLayoutProps {
   children: React.ReactNode;
@@ -53,6 +90,8 @@ interface MainLayoutProps {
   showRouteNavigation?: boolean;
   isSidebarOpen?: boolean;
   onSidebarOpenChange?: (open: boolean) => void;
+  fullPageScroll?: boolean;
+  scrollContainerRef?: React.Ref<HTMLDivElement>;
 }
 
 export const MainLayout: React.FC<MainLayoutProps> = ({
@@ -61,8 +100,13 @@ export const MainLayout: React.FC<MainLayoutProps> = ({
   showRouteNavigation = true,
   isSidebarOpen: controlledIsSidebarOpen,
   onSidebarOpenChange,
+  fullPageScroll = false,
+  scrollContainerRef,
 }) => {
   const [internalIsSidebarOpen, setInternalIsSidebarOpen] = useState(true);
+  const [fullWidthSlot, setFullWidthSlot] = useState<HTMLDivElement | null>(
+    null,
+  );
 
   const isSidebarOpen =
     controlledIsSidebarOpen !== undefined
@@ -81,29 +125,53 @@ export const MainLayout: React.FC<MainLayoutProps> = ({
   const { navigationContainerRef, sidebarToggleRef, handleTabClick } =
     useSidebarNavigationScroll({ path });
 
+  const navigation = isSidebarOpen ? (
+    <NavigationContainer
+      ref={navigationContainerRef}
+      $fullPageScroll={fullPageScroll}
+    >
+      <NAPTSidebarHeader
+        onToggleClick={() => setIsSidebarOpen(false)}
+        toggleRef={sidebarToggleRef}
+      />
+      {showRouteNavigation ? (
+        <AuthenticatedOnly>
+          <SidebarRoutesNav pathname={path} onRouteClick={handleTabClick} />
+        </AuthenticatedOnly>
+      ) : null}
+      <SidebarContent>{sidebar}</SidebarContent>
+    </NavigationContainer>
+  ) : null;
+
   return (
-    <>
-      {!isSidebarOpen && (
-        <CollapsedToggleButton onClick={() => setIsSidebarOpen(true)} />
-      )}
-      <MainLayoutContainer>
-        {isSidebarOpen && (
-          <NavigationContainer ref={navigationContainerRef}>
-            <NAPTSidebarHeader
-              onToggleClick={() => setIsSidebarOpen(false)}
-              toggleRef={sidebarToggleRef}
-            />
-            {showRouteNavigation ? (
-              <AuthenticatedOnly>
-                <SidebarRoutesNav pathname={path} onRouteClick={handleTabClick} />
-              </AuthenticatedOnly>
-            ) : null}
-            <SidebarContent>{sidebar}</SidebarContent>
-          </NavigationContainer>
+    <MainLayoutFullWidthSlotContext.Provider
+      value={fullPageScroll ? fullWidthSlot : null}
+    >
+      <>
+        {!isSidebarOpen && (
+          <CollapsedToggleButton onClick={() => setIsSidebarOpen(true)} />
         )}
-        <StyledContentArea>{children}</StyledContentArea>
-      </MainLayoutContainer>
-    </>
+        {fullPageScroll ? (
+          <MainLayoutContainer
+            ref={scrollContainerRef}
+            $fullPageScroll
+          >
+            <MainLayoutRow>
+              {navigation}
+              <StyledContentArea $fullPageScroll>
+                {children}
+              </StyledContentArea>
+            </MainLayoutRow>
+            <FullWidthLayoutSlot ref={setFullWidthSlot} />
+          </MainLayoutContainer>
+        ) : (
+          <MainLayoutContainer ref={scrollContainerRef}>
+            {navigation}
+            <StyledContentArea>{children}</StyledContentArea>
+          </MainLayoutContainer>
+        )}
+      </>
+    </MainLayoutFullWidthSlotContext.Provider>
   );
 };
 

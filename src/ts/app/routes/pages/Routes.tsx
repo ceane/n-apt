@@ -327,6 +327,8 @@ const AppShellLayout: React.FC = () => {
   return (
     <OfflinePlaybackProvider enabled={isOfflineFilePlayback}>
       <MainLayout
+        fullPageScroll={isPreferences}
+        scrollContainerRef={isPreferences ? pageRef : undefined}
         sidebar={sidebar}
         showRouteNavigation={!is3DModel && !isOfflineFilePlayback}
       >

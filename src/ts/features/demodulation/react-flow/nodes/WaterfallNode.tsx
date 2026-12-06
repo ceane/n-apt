@@ -5,8 +5,10 @@ import React, {
   useMemo,
   useRef,
 } from "react";
+import { createPortal } from "react-dom";
 import styled from "styled-components";
 import { useWaterfallTimelineKey } from "./useWaterfallTimelineSource";
+import { useReactFlow } from "@xyflow/react";
 import {
   fileFrameRuntime,
   getLiveFrameRefForSource,
@@ -20,6 +22,7 @@ import {
   setAutoZoomStability,
   setVizZoomFloor,
   setVizZoomFloorPan,
+  setFftDbLimits,
   useAppDispatch,
   useAppSelector,
 } from "@n-apt/redux";
@@ -83,6 +86,7 @@ import {
 } from "@n-apt/demodulation/react-flow/nodes/waterfallLayout";
 import { useNodeFastSnapshot } from "@n-apt/demodulation/react-flow/nodes/useNodeFastSnapshot";
 import { usePersistDemodNodeData } from "@n-apt/demodulation/react-flow/nodes/usePersistDemodNodeData";
+import { FFTWaterfallPairControl } from "@n-apt/demodulation/react-flow/nodes/FFTWaterfallPairControl";
 
 interface WaterfallNodeProps {
   id?: string;
@@ -95,8 +99,59 @@ interface WaterfallNodeProps {
     sourceBindingGroup?: string;
     analysisOptions?: boolean;
     fastSnapshotShowStats?: boolean;
+    fftWaterfallPairId?: string;
+    fftWaterfallPairRole?: "fft" | "waterfall";
+    fftWaterfallDetached?: boolean;
+    fftWaterfallCanPair?: boolean;
   };
 }
+
+const PairedFFTDisplayRangeSync: React.FC<{
+  pairId: string;
+  range: FrequencyRange;
+  binSubset: WaterfallBinSubset;
+}> = ({ pairId, range, binSubset }) => {
+  const { setNodes } = useReactFlow();
+
+  useEffect(() => {
+    setNodes((nodes) => {
+      const fftNode = nodes.find(
+        (node) =>
+          node.data.fftWaterfallPairId === pairId &&
+          node.data.fftWaterfallPairRole === "fft",
+      );
+      const fftDisplayRange = fftNode?.data.fftWaterfallDisplayRange as
+        | FrequencyRange
+        | undefined;
+      const fftBinSubset = fftNode?.data.fftWaterfallBinSubset as
+        | WaterfallBinSubset
+        | undefined;
+      if (
+        !fftNode ||
+        (fftDisplayRange?.min === range.min &&
+          fftDisplayRange?.max === range.max &&
+          fftBinSubset?.mode === binSubset.mode &&
+          fftBinSubset?.parity === binSubset.parity)
+      ) {
+        return nodes;
+      }
+      return nodes.map((node) =>
+        node.id === fftNode.id
+          ? {
+              ...node,
+              data: {
+                ...node.data,
+                fftWaterfallDisplayRange: range,
+                fftWaterfallBinSubset: binSubset,
+              },
+            }
+          : node,
+      );
+    });
+  }, [binSubset.mode, binSubset.parity, pairId, range.max, range.min, setNodes]);
+
+  return null;
+};
 
 const FLOW_WATERFALL_FFT_SIZE = WATERFALL_SOURCE_FFT_SIZE;
 
@@ -191,17 +246,17 @@ export const getWaterfallNodeDisplayRange = ({
   return sourceRange;
 };
 
-const NodeWrapper = styled.div<{ $analysis?: boolean }>`
+const NodeWrapper = styled.div<{ $analysis?: boolean; $paired?: boolean }>`
   display: flex;
   flex-direction: column;
   border-radius: 12px;
   padding: 0;
-  width: ${({ $analysis }) =>
-    $analysis
+  width: ${({ $analysis, $paired }) =>
+    $paired || $analysis
       ? `${WATERFALL_ANALYSIS_NODE_WIDTH}px`
       : `${WATERFALL_NODE_WIDTH}px`};
-  min-width: ${({ $analysis }) =>
-    $analysis
+  min-width: ${({ $analysis, $paired }) =>
+    $paired || $analysis
       ? `${WATERFALL_ANALYSIS_NODE_WIDTH}px`
       : `${WATERFALL_NODE_WIDTH}px`};
   height: ${WATERFALL_NODE_HEIGHT}px;
@@ -300,15 +355,22 @@ const StandaloneHiddenVfoSpacer = styled.div`
   background: ${({ theme }) => theme.colors?.surface || "#212121"};
 `;
 
-const AnalysisTools = styled.aside<{ $analysis?: boolean }>`
+const AnalysisTools = styled.aside<{ $analysis?: boolean; $paired?: boolean }>`
   box-sizing: border-box;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   display: grid;
-  grid-template-rows: ${({ $analysis }) =>
-    $analysis ? "minmax(0, 1fr) auto auto" : "minmax(0, 1fr) auto"};
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: ${({ $analysis, $paired }) =>
+    $paired
+      ? "auto minmax(0, 1fr) auto auto"
+      : $analysis
+        ? "minmax(0, 1fr) auto auto"
+        : "minmax(0, 1fr) auto"};
   align-items: center;
   gap: 0;
-  padding: 0 4px 8px;
+  padding: ${({ $paired }) => ($paired ? "0 16px 8px" : "0 4px 8px")};
   height: 100%;
   align-self: stretch;
   min-height: 0;
@@ -317,6 +379,8 @@ const AnalysisTools = styled.aside<{ $analysis?: boolean }>`
 
   > div:first-child {
     width: 100%;
+    min-width: 0;
+    max-width: 100%;
     display: grid;
     flex: none !important;
     height: auto !important;
@@ -357,8 +421,10 @@ const AnalysisSliderColumns = styled.div`
 `;
 
 const WaterfallThemeSelect = styled.select`
+  flex: 0 1 132px;
   width: 132px;
   min-width: 0;
+  max-width: 100%;
   padding: 6px 4px;
   border: 1px solid ${({ theme }) => theme.colors?.border || "#475569"};
   border-radius: 8px;
@@ -367,23 +433,26 @@ const WaterfallThemeSelect = styled.select`
   font: 10px ${({ theme }) => theme.typography?.mono || "monospace"};
 `;
 
-const WaterfallThemeRow = styled.div`
+const WaterfallThemeRow = styled.div<{ $rail?: boolean }>`
+  box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex: 0 0 auto;
-  width: auto;
-  padding-top: 12px;
+  gap: 4px;
+  flex: ${({ $rail }) => ($rail ? "0 1 auto" : "0 0 auto")};
+  width: ${({ $rail }) => ($rail ? "100%" : "auto")};
+  min-width: 0;
+  max-width: 100%;
+  padding-top: ${({ $rail }) => ($rail ? "12px" : "0")};
   border-top: 0;
   background: transparent;
   pointer-events: auto;
 `;
 
-const WaterfallHud = styled.header`
+const WaterfallHud = styled.header<{ $paired?: boolean; $analysis?: boolean }>`
   box-sizing: border-box;
-  flex: 0 0 72px;
-  min-height: 72px;
-  display: flex;
+  flex: ${({ $analysis }) => ($analysis ? "0 0 92px" : "0 0 72px")};
+  min-height: ${({ $analysis }) => ($analysis ? "92px" : "72px")};
+  display: ${({ $paired }) => ($paired ? "none" : "flex")};
   flex-direction: column;
   justify-content: center;
   gap: 4px;
@@ -392,18 +461,40 @@ const WaterfallHud = styled.header`
   border-bottom: 0;
 `;
 
-const WaterfallHudTop = styled.div`
-  display: flex;
+const WaterfallHudTop = styled.div<{
+  $hasPairButton?: boolean;
+  $analysis?: boolean;
+}>`
+  box-sizing: border-box;
+  display: ${({ $analysis }) => ($analysis ? "grid" : "flex")};
+  grid-template-columns: ${({ $analysis }) =>
+    $analysis ? "auto minmax(0, 1fr) auto" : "none"};
+  grid-template-rows: ${({ $analysis }) =>
+    $analysis ? "auto" : "none"};
+  grid-template-areas: ${({ $analysis }) =>
+    $analysis ? '"title meta theme"' : "none"};
   align-items: center;
   justify-content: space-between;
+  flex: 0 0 auto;
   gap: 12px;
+  column-gap: ${({ $analysis }) => ($analysis ? "20px" : "12px")};
   min-width: 0;
+  padding-right: ${({ $hasPairButton }) => ($hasPairButton ? "112px" : "0")};
+
+  ${({ $analysis }) =>
+    $analysis &&
+    `
+      > :nth-child(1) { grid-area: title; }
+      > :nth-child(2) { grid-area: meta; }
+      > :nth-child(3) { grid-area: theme; }
+    `}
 `;
 
-const WaterfallHudMeta = styled.div`
+const WaterfallHudMeta = styled.div<{ $analysis?: boolean }>`
   display: flex;
   align-items: center;
   gap: 10px;
+  margin-left: ${({ $analysis }) => ($analysis ? "8px" : "0")};
   min-width: 0;
   color: ${({ theme }) => theme.colors?.textSecondary || "#94a3b8"};
   font: 9px ${({ theme }) => theme.typography?.mono || "monospace"};
@@ -421,18 +512,38 @@ const WaterfallHudFft = styled.span`
   white-space: nowrap;
 `;
 
-const WaterfallHudSnapshot = styled.div`
+const WaterfallHudSnapshot = styled.div<{
+  $pairedToolbar?: boolean;
+  $analysis?: boolean;
+}>`
   box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: center;
   min-height: 32px;
-  padding: 3px 8px;
-  margin-bottom: 16px;
+  flex: ${({ $analysis }) => ($analysis ? "0 0 32px" : "0 0 auto")};
+  padding: ${({ $pairedToolbar }) => ($pairedToolbar ? 0 : "3px 8px")};
+  width: ${({ $analysis }) => ($analysis ? "100%" : "auto")};
+  justify-content: ${({ $analysis }) =>
+    $analysis ? "flex-start" : "center"};
+  margin-bottom: ${({ $pairedToolbar, $analysis }) =>
+    $pairedToolbar || $analysis ? 0 : 16}px;
 
   > * {
     font-family: "JetBrains Mono", ${({ theme }) => theme.typography?.mono || "monospace"};
   }
+
+`;
+
+const WaterfallPairRightTools = styled.div`
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  gap: 4px;
 `;
 
 const WaterfallThemeLabel = styled.span`
@@ -638,6 +749,31 @@ const getIqMutationMarker = (iq: Uint8Array | null | undefined): string => {
 };
 
 const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
+  const pairAttached = Boolean(
+    data.fftWaterfallPairId && !data.fftWaterfallDetached,
+  );
+  const isAnalysisNode = Boolean(data.analysisOptions || pairAttached);
+  const [pairToolbarTarget, setPairToolbarTarget] =
+    useState<HTMLElement | null>(null);
+  const [pairSnapshotTarget, setPairSnapshotTarget] =
+    useState<HTMLElement | null>(null);
+  useEffect(() => {
+    const target =
+      pairAttached && data.fftWaterfallPairId
+        ? document.getElementById(
+            `fft-waterfall-tools-${data.fftWaterfallPairId}`,
+          )
+        : null;
+    setPairToolbarTarget(target);
+    const snapshotTarget =
+      pairAttached && data.fftWaterfallPairId
+        ? document.getElementById(
+            `fft-waterfall-snapshot-${data.fftWaterfallPairId}`,
+          )
+        : null;
+    setPairSnapshotTarget(snapshotTarget);
+  }, [data.fftWaterfallPairId, pairAttached]);
+
   const dispatch = useAppDispatch();
   const { persistedNodeData, persistNodeData } = usePersistDemodNodeData(
     id,
@@ -649,6 +785,7 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
     (() => HTMLCanvasElement | null) | null
   >(null);
   const waterfallOverlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pairedSnapshotCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const setWaterfallCanvas = useCallback((canvas: HTMLCanvasElement | null) => {
     waterfallCanvasRef.current = canvas;
   }, []);
@@ -772,6 +909,11 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
   );
   const [waterfallDbMin, setWaterfallDbMin] = useState(fftMinDb);
   const [waterfallDbMax, setWaterfallDbMax] = useState(fftMaxDb);
+  useEffect(() => {
+    if (!pairAttached) return;
+    setWaterfallDbMin(fftMinDb);
+    setWaterfallDbMax(fftMaxDb);
+  }, [fftMaxDb, fftMinDb, pairAttached]);
   const waterfallDbUnit = powerScale === "dBm" ? "dBm" : "dB";
   const _formatWaterfallDb = useCallback(
     (value: number) => formatDb(value, waterfallDbUnit),
@@ -794,13 +936,13 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
   );
 
   useEffect(() => {
-    if (!data.analysisOptions) return;
+    if (!isAnalysisNode) return;
     // The main visualizer's stability floor is a global presentation setting;
     // Analysis owns its zoom/pan locally and must not inherit that floor.
     dispatch(setAutoZoomStability(false));
     dispatch(setVizZoomFloor(1));
     dispatch(setVizZoomFloorPan(0));
-  }, [data.analysisOptions, dispatch]);
+  }, [isAnalysisNode, dispatch]);
 
   // Throttled data polling — frequency metadata and file-waveform playback use
   // React state; the shared source buffer handles I/Q spectrum rows separately.
@@ -940,14 +1082,15 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
   const frequencyRange = useMemo(
     () =>
       getWaterfallNodeDisplayRange({
-        analysisOptions: data.analysisOptions,
+        analysisOptions: isAnalysisNode && !pairAttached,
         requestedRange: requestedFrequencyRange,
         sourceRange: sourceFrequencyRange,
         allowNegativeFrequencies,
       }),
     [
       allowNegativeFrequencies,
-      data.analysisOptions,
+      isAnalysisNode,
+      pairAttached,
       requestedFrequencyRange,
       sourceFrequencyRange,
     ],
@@ -956,6 +1099,7 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
   // shared with the phase waterfall node; see useVfoTuner.
   const {
     zoom: waterfallZoom,
+    maxZoom: waterfallMaxZoom,
     setZoom: setWaterfallZoom,
     panHz: waterfallPanHz,
     setPanHz: setWaterfallPanHz,
@@ -1064,20 +1208,35 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
     const defaultDbLimits = getVisualizerDefaultDbLimits(powerScale);
     setWaterfallDbMin(defaultDbLimits.min);
     setWaterfallDbMax(defaultDbLimits.max);
+    if (pairAttached) dispatch(setFftDbLimits(defaultDbLimits));
     setWaterfallZoom(VISUALIZER_DEFAULT_ZOOM);
     setWaterfallPanHz(0);
     resetVfoUserTuning();
     setVfoFrequency((frequencyRange.min + frequencyRange.max) / 2);
     setIsVfoLocked(false);
     setShowVfoEditor(false);
-  }, [frequencyRange.max, frequencyRange.min, powerScale]);
+  }, [
+    dispatch,
+    frequencyRange.max,
+    frequencyRange.min,
+    pairAttached,
+    powerScale,
+  ]);
   const handleDbMinChange = useCallback(
-    (value: number) => setWaterfallDbMin(Math.min(value, waterfallDbMax - 5)),
-    [waterfallDbMax],
+    (value: number) => {
+      const min = Math.min(value, waterfallDbMax - 5);
+      setWaterfallDbMin(min);
+      if (pairAttached) dispatch(setFftDbLimits({ min, max: waterfallDbMax }));
+    },
+    [dispatch, pairAttached, waterfallDbMax],
   );
   const handleDbMaxChange = useCallback(
-    (value: number) => setWaterfallDbMax(Math.max(value, waterfallDbMin + 5)),
-    [waterfallDbMin],
+    (value: number) => {
+      const max = Math.max(value, waterfallDbMin + 5);
+      setWaterfallDbMax(max);
+      if (pairAttached) dispatch(setFftDbLimits({ min: waterfallDbMin, max }));
+    },
+    [dispatch, pairAttached, waterfallDbMin],
   );
   const handleWaterfallZoomChange = useCallback(
     (zoom: number) => {
@@ -1140,12 +1299,137 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
     min: historyCenter + historyOffset - visibleSpan / 2,
     max: historyCenter + historyOffset + visibleSpan / 2,
   };
-  const displayZoomedFrequencyRange = data.analysisOptions
-    ? analysisVisibleRange
-    : zoomedFrequencyRange;
+  const displayZoomedFrequencyRange =
+    isAnalysisNode && !pairAttached ? analysisVisibleRange : zoomedFrequencyRange;
+
+  const usesImmutableAnalysisHistory = isAnalysisNode && !pairAttached;
+
+  const getPairedSnapshotCanvas = useCallback(() => {
+    if (!pairAttached || !data.fftWaterfallPairId) return null;
+    const fftNodeRoot = document
+      .getElementById(`fft-waterfall-snapshot-${data.fftWaterfallPairId}`)
+      ?.closest(".react-flow__node");
+    const spectrumCanvas = fftNodeRoot?.querySelector<HTMLCanvasElement>(
+      '[data-testid="fft-spectrum-gpu-canvas"]',
+    );
+    const waterfallCanvas =
+      waterfallCaptureCanvasGetterRef.current?.() ?? waterfallCanvasRef.current;
+    if (!spectrumCanvas || !waterfallCanvas) return null;
+
+    const spectrum =
+      (
+        spectrumCanvas as HTMLCanvasElement & {
+          _lastFrameCanvas?: HTMLCanvasElement;
+        }
+      )._lastFrameCanvas ?? spectrumCanvas;
+    const waterfall =
+      (
+        waterfallCanvas as HTMLCanvasElement & {
+          _lastFrameCanvas?: HTMLCanvasElement;
+        }
+      )._lastFrameCanvas ?? waterfallCanvas;
+    const width = Math.max(1, spectrum.width, waterfall.width);
+    const axisHeight = Math.max(36, Math.round(width * 0.035));
+    const height = spectrum.height + axisHeight + waterfall.height;
+    const output =
+      pairedSnapshotCanvasRef.current ?? document.createElement("canvas");
+    if (output.width !== width) output.width = width;
+    if (output.height !== height) output.height = height;
+    pairedSnapshotCanvasRef.current = output;
+    const context = output.getContext("2d");
+    if (!context) return null;
+    context.fillStyle = "#f8fafc";
+    context.fillRect(0, 0, width, height);
+    context.drawImage(spectrum, 0, 0, width, spectrum.height);
+
+    const drawOverlay = (
+      overlay: HTMLCanvasElement | null | undefined,
+      top: number,
+      panelHeight: number,
+      composite: GlobalCompositeOperation = "source-over",
+    ) => {
+      if (!overlay || overlay.width === 0 || overlay.height === 0) return;
+      context.save();
+      context.globalCompositeOperation = composite;
+      context.drawImage(overlay, 0, top, width, panelHeight);
+      context.restore();
+    };
+    drawOverlay(
+      fftNodeRoot?.querySelector<HTMLCanvasElement>(
+        '[data-testid="fft-spectrum-pattern-overlay"]',
+      ),
+      0,
+      spectrum.height,
+      "difference",
+    );
+    drawOverlay(
+      fftNodeRoot?.querySelector<HTMLCanvasElement>(
+        '[data-testid="fft-spectrum-marker-overlay"]',
+      ),
+      0,
+      spectrum.height,
+    );
+
+    const waterfallTop = spectrum.height + axisHeight;
+    context.drawImage(waterfall, 0, waterfallTop, width, waterfall.height);
+    drawOverlay(
+      waterfallOverlayCanvasRef.current,
+      waterfallTop,
+      waterfall.height,
+      "difference",
+    );
+    const rangeSpan = Math.max(
+      1,
+      displayZoomedFrequencyRange.max - displayZoomedFrequencyRange.min,
+    );
+    const vfoX = Math.max(
+      0,
+      Math.min(
+        width,
+        ((vfoDisplayCenterFrequencyHz - displayZoomedFrequencyRange.min) /
+          rangeSpan) *
+          width,
+      ),
+    );
+    context.strokeStyle = "#00cfff";
+    context.lineWidth = Math.max(1, width / 1200);
+    context.beginPath();
+    context.moveTo(vfoX, 0);
+    context.lineTo(vfoX, height);
+    context.stroke();
+    context.fillStyle = "#f8fafc";
+    const label = formatMiniVfoFrequency(vfoDisplayCenterFrequencyHz);
+    context.font = `600 ${Math.max(11, Math.round(width * 0.014))}px monospace`;
+    const labelWidth = context.measureText(label).width + 20;
+    const labelLeft = Math.max(
+      0,
+      Math.min(width - labelWidth, vfoX - labelWidth / 2),
+    );
+    context.fillRect(
+      labelLeft,
+      spectrum.height + 5,
+      labelWidth,
+      axisHeight - 10,
+    );
+    context.fillStyle = "#0f172a";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillText(
+      label,
+      labelLeft + labelWidth / 2,
+      spectrum.height + axisHeight / 2,
+    );
+    return output;
+  }, [
+    data.fftWaterfallPairId,
+    displayZoomedFrequencyRange.max,
+    displayZoomedFrequencyRange.min,
+    pairAttached,
+    vfoDisplayCenterFrequencyHz,
+  ]);
 
   const { snapshotControl } = useNodeFastSnapshot({
-    frequencyRange: data.analysisOptions
+    frequencyRange: isAnalysisNode
       ? displayZoomedFrequencyRange
       : frequencyRange,
     dbMin: waterfallDbMin,
@@ -1162,6 +1446,7 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
       | undefined,
     persistNodeData,
     waterfallCanvasRef,
+    getCaptureCanvas: pairAttached ? getPairedSnapshotCanvas : undefined,
     getWaterfallCaptureCanvas: () =>
       waterfallCaptureCanvasGetterRef.current?.() ?? null,
     waterfallOverlayCanvasRef,
@@ -1257,6 +1542,7 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
             selectionStartX: zoomBox.start.x,
             selectionEndX: zoomBox.end.x,
             allowNegativeFrequencies,
+            maxZoom: waterfallMaxZoom,
           });
           setWaterfallZoom(nextView.zoom);
           setWaterfallPanHz(nextView.panHz);
@@ -1336,14 +1622,14 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
     );
   };
   const transformedDisplayWaveform = displayWaveform
-    ? data.analysisOptions
+    ? usesImmutableAnalysisHistory
       ? transformWaveform(displayWaveform)
       : accretiveTransformRef.current(displayWaveform)
     : displayWaveform;
   const rowTransformRef = useRef<
     (row: Float32Array, frame?: WaterfallSourceFrame) => Float32Array
   >(transformWaveform);
-  rowTransformRef.current = data.analysisOptions
+  rowTransformRef.current = usesImmutableAnalysisHistory
     ? (row, frame) => {
         const transformed = transformWaveform(row);
         const frameSpan = frame?.sampleRateHz ?? historySpan;
@@ -1375,22 +1661,95 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
   }, [liveWaveformFeed]);
 
   return (
-    <NodeWrapper
-      $analysis={data.analysisOptions}
-      data-testid="waterfall-node"
-      data-iq-length={liveFrame?.iq_data?.length ?? 0}
-      data-waveform-length={waveform?.length ?? 0}
-    >
-      <CanvasContainer $analysis={data.analysisOptions}>
-        <WaterfallHud data-testid="waterfall-node-hud">
-          <WaterfallHudTop>
+    <>
+      {pairAttached && data.fftWaterfallPairId && (
+        <PairedFFTDisplayRangeSync
+          pairId={data.fftWaterfallPairId}
+          range={displayZoomedFrequencyRange}
+          binSubset={binSubset}
+        />
+      )}
+      {pairAttached && pairSnapshotTarget && id
+        ? createPortal(
+            <WaterfallHudSnapshot
+              $pairedToolbar
+              className="nodrag nopan"
+              onMouseDown={stopNodeDrag}
+              onPointerDown={stopNodeDrag}
+            >
+              {snapshotControl}
+            </WaterfallHudSnapshot>,
+            pairSnapshotTarget,
+          )
+        : null}
+      {pairAttached && pairToolbarTarget && id
+        ? createPortal(
+            <WaterfallPairRightTools>
+              <WaterfallThemeRow
+                $rail
+                className="nodrag nopan"
+                data-testid="waterfall-analysis-theme-row"
+                onMouseDown={stopNodeDrag}
+                onPointerDown={stopNodeDrag}
+              >
+                <WaterfallThemeLabel>Theme</WaterfallThemeLabel>
+                <WaterfallThemeSelect
+                  aria-label="Waterfall theme"
+                  value={waterfallTheme}
+                  onChange={(event) =>
+                    dispatch(setWaterfallTheme(event.target.value))
+                  }
+                >
+                  {Object.keys(WATERFALL_COLORMAPS).map((themeId) => (
+                    <option key={themeId} value={themeId}>
+                      {themeId.charAt(0).toUpperCase() +
+                        themeId.slice(1).replace("_", " ")}
+                    </option>
+                  ))}
+                </WaterfallThemeSelect>
+              </WaterfallThemeRow>
+            </WaterfallPairRightTools>,
+            pairToolbarTarget,
+          )
+        : null}
+      <NodeWrapper
+        $analysis={isAnalysisNode}
+        $paired={pairAttached}
+        data-testid="waterfall-node"
+        data-iq-length={liveFrame?.iq_data?.length ?? 0}
+        data-waveform-length={waveform?.length ?? 0}
+      >
+        {id &&
+          !pairAttached &&
+          (data.waterfallOptions || data.analysisOptions) && (
+          <FFTWaterfallPairControl
+            id={id}
+            role="waterfall"
+            pairId={data.fftWaterfallPairId}
+            detached={data.fftWaterfallDetached}
+            canPair={data.fftWaterfallCanPair}
+          />
+        )}
+        <CanvasContainer $analysis={isAnalysisNode}>
+          {!pairAttached && (
+            <WaterfallHud
+              $analysis={Boolean(data.analysisOptions)}
+              data-testid="waterfall-node-hud"
+            >
+              <WaterfallHudTop
+                $analysis={Boolean(data.analysisOptions)}
+                $hasPairButton={
+                  Boolean(data.fftWaterfallCanPair) ||
+                  Boolean(data.fftWaterfallPairId)
+                }
+              >
             <NodeTitle
-              $analysis={data.analysisOptions}
-              className={data.analysisOptions ? "drag-handle" : undefined}
+              $analysis={isAnalysisNode}
+              className={isAnalysisNode ? "drag-handle" : undefined}
             >
               {data.label}
             </NodeTitle>
-            <WaterfallHudMeta>
+            <WaterfallHudMeta $analysis={Boolean(data.analysisOptions)}>
               <WaterfallHudFft>
                 <WaterfallHudLabel>SAMPLE RATE:</WaterfallHudLabel>
                 {formatSampleRate(
@@ -1402,17 +1761,17 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
                 <WaterfallHudLabel>FFT SIZE:</WaterfallHudLabel>
                 {waterfallFftSize}
               </WaterfallHudFft>
-              {!data.analysisOptions && (
+              {!isAnalysisNode && (
                 <WaterfallHudFft>
                   <WaterfallHudLabel>ZOOM:</WaterfallHudLabel>
                   {waterfallZoom.toFixed(1)}x
                 </WaterfallHudFft>
               )}
             </WaterfallHudMeta>
-            <WaterfallThemeRow
+              <WaterfallThemeRow
               className="nodrag nopan"
               data-testid={
-                data.analysisOptions
+                isAnalysisNode
                   ? "waterfall-analysis-theme-row"
                   : "waterfall-node-theme-row"
               }
@@ -1435,24 +1794,26 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
                 ))}
               </WaterfallThemeSelect>
             </WaterfallThemeRow>
-          </WaterfallHudTop>
-          <WaterfallHudSnapshot
-            className="nodrag nopan"
-            onMouseDown={stopNodeDrag}
-            onPointerDown={stopNodeDrag}
-          >
-            {snapshotControl}
-          </WaterfallHudSnapshot>
-        </WaterfallHud>
-        <AnalysisLayout $analysis={data.analysisOptions}>
+              </WaterfallHudTop>
+              <WaterfallHudSnapshot
+                className="nodrag nopan"
+                $analysis={Boolean(data.analysisOptions)}
+                onMouseDown={stopNodeDrag}
+                onPointerDown={stopNodeDrag}
+              >
+                {snapshotControl}
+              </WaterfallHudSnapshot>
+            </WaterfallHud>
+          )}
+          <AnalysisLayout $analysis={isAnalysisNode}>
           <AnalysisViewport
             ref={vfoViewportRef}
-            $analysis={data.analysisOptions}
+            $analysis={isAnalysisNode}
             className="nodrag nopan nowheel"
             data-testid="waterfall-analysis-viewport"
             {...vfoViewportHandlers}
           >
-            {!data.analysisOptions &&
+            {!isAnalysisNode &&
               data.miniVfoPosition !== "bottom" &&
               (data.showMiniVfo ?? true) && (
                 <Vfo
@@ -1469,10 +1830,10 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
                   data-position="top"
                 />
               )}
-            {!data.analysisOptions && !(data.showMiniVfo ?? true) && (
+            {!isAnalysisNode && !(data.showMiniVfo ?? true) && (
               <StandaloneHiddenVfoSpacer aria-hidden="true" />
             )}
-            {data.analysisOptions && (
+            {isAnalysisNode && (
               <Vfo
                 visualState="compact"
                 drawingType="dom"
@@ -1501,7 +1862,7 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
               />
             )}
             <FIFOWaterfall
-              key={`${timelineKey}:${waterfallSessionKey}:${waterfallDbMin}:${waterfallDbMax}:${binSubset.mode}:${binSubset.parity}:${data.analysisOptions ? `${historyCenter}:${historySpan}` : ""}`}
+              key={`${timelineKey}:${waterfallSessionKey}:${waterfallDbMin}:${waterfallDbMax}:${usesImmutableAnalysisHistory ? `${historyCenter}:${historySpan}` : ""}`}
               width={WATERFALL_NODE_WIDTH - WATERFALL_CONTROL_RAIL_WIDTH}
               height={WATERFALL_NODE_HEIGHT}
               waveform={
@@ -1523,11 +1884,13 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
               placeholderSourceLabel={data.label}
               placeholderState={filePlaceholderState}
               waterfallHistoryFill={
-                data.analysisOptions ? "immutable" : "accretive"
+                usesImmutableAnalysisHistory ? "immutable" : "accretive"
               }
-              historyZoom={data.analysisOptions ? historySpan / visibleSpan : 1}
+              historyZoom={
+                usesImmutableAnalysisHistory ? historySpan / visibleSpan : 1
+              }
               historyPan={
-                data.analysisOptions
+                usesImmutableAnalysisHistory
                   ? historyOffset / historySpan
                   : 0
               }
@@ -1536,7 +1899,7 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
               binSubset={binSubset}
               nonHardwareSourcePattern={nonHardwareSourcePattern}
             />
-            {data.analysisOptions && (
+            {isAnalysisNode && (
               <BrushOverlay
                 ref={brushOverlayRef}
                 $active={isBrushEnabled || isZoomBoxEnabled}
@@ -1575,6 +1938,7 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
                       selectionStartX: zoomBox.start.x,
                       selectionEndX: zoomBox.end.x,
                       allowNegativeFrequencies,
+                      maxZoom: waterfallMaxZoom,
                     });
                     const label = formatMiniVfoFrequency(
                       (preview.visibleRange.min + preview.visibleRange.max) / 2,
@@ -1667,7 +2031,7 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
                 )}
               </BrushOverlay>
             )}
-            {data.analysisOptions && showVfoEditor && !isVfoLocked && (
+            {isAnalysisNode && showVfoEditor && !isVfoLocked && (
               <EditableCenterFrequency
                 centerFrequencyHz={vfoDisplayCenterFrequencyHz}
                 onCenterFrequencyChange={tuneCenterFrequency}
@@ -1678,17 +2042,24 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
             )}
           </AnalysisViewport>
           <AnalysisTools
-            $analysis={data.analysisOptions}
+            $analysis={isAnalysisNode}
+            $paired={pairAttached}
             className="nodrag nopan"
             data-testid={
-              data.analysisOptions
+              isAnalysisNode
                 ? "waterfall-analysis-tools"
                 : "waterfall-compact-controls"
             }
             onMouseDown={stopNodeDrag}
             onPointerDown={stopNodeDrag}
           >
-            {data.analysisOptions ? (
+            {pairAttached && data.fftWaterfallPairId && (
+              <div
+                id={`fft-waterfall-tools-${data.fftWaterfallPairId}`}
+                data-testid="fft-waterfall-paired-tools"
+              />
+            )}
+            {isAnalysisNode ? (
               <AnalysisSliderColumns data-testid="waterfall-analysis-sliders">
                 <VisualizerSliders
                   compact
@@ -1725,7 +2096,7 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
                 onDbMaxChange={handleDbMaxChange}
               />
             )}
-            {data.analysisOptions && (
+            {isAnalysisNode && (
               <AnalysisIconGrid data-testid="waterfall-analysis-icon-grid">
                 <AnalysisToolButton
                   type="button"
@@ -1856,7 +2227,7 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
                 </AnalysisBinSubsetControl>
               </AnalysisIconGrid>
             )}
-            {data.analysisOptions && (
+            {isAnalysisNode && (
               <AnalysisResetButton
                 type="button"
                 onClick={resetAnalysisControls}
@@ -1864,7 +2235,7 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
                 Reset
               </AnalysisResetButton>
             )}
-            {!data.analysisOptions && (
+            {!isAnalysisNode && (
               <AnalysisResetButton
                 type="button"
                 onClick={resetAnalysisControls}
@@ -1873,8 +2244,8 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
               </AnalysisResetButton>
             )}
           </AnalysisTools>
-        </AnalysisLayout>
-        {!data.analysisOptions &&
+          </AnalysisLayout>
+        {!isAnalysisNode &&
           data.showMiniVfo &&
           data.miniVfoPosition === "bottom" && (
             <StandaloneBottomVfoRow>
@@ -1894,8 +2265,9 @@ const WaterfallNodeComponent: React.FC<WaterfallNodeProps> = ({ id, data }) => {
               <div aria-hidden="true" />
             </StandaloneBottomVfoRow>
           )}
-      </CanvasContainer>
-    </NodeWrapper>
+        </CanvasContainer>
+      </NodeWrapper>
+    </>
   );
 };
 

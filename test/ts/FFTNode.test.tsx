@@ -35,6 +35,7 @@ const mockSendFrequencyRange = jest.fn((range: unknown) => ({
 jest.mock("@xyflow/react", () => ({
   useNodes: () => mockUseNodes(),
   useNodeConnections: () => mockUseNodeConnections(),
+  useReactFlow: () => ({ setNodes: jest.fn() }),
   useStore: (selector: (state: { nodeLookup: Map<string, unknown> }) => unknown) =>
     selector({ nodeLookup: mockNodeLookup }),
 }));

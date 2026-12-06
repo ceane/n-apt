@@ -742,18 +742,49 @@ const NodePreviewCanvasWrapper = memo(styled(CanvasWrapper)`
   border-radius: 0;
 `);
 
-const NodePreviewLayout = memo(styled.div`
-  display: flex;
+const NodePreviewLayout = memo(styled.div<{
+  $rightRailWidth?: number;
+  $rightRailGap?: number;
+}>`
+  display: ${({ $rightRailWidth }) => ($rightRailWidth ? "grid" : "flex")};
   flex-direction: column;
+  grid-template-columns: ${({ $rightRailWidth }) =>
+    $rightRailWidth ? `minmax(0, 1fr) ${$rightRailWidth}px` : "none"};
+  grid-template-rows: ${({ $rightRailWidth }) =>
+    $rightRailWidth ? "minmax(0, 1fr)" : "none"};
+  gap: ${({ $rightRailGap }) => $rightRailGap ?? 0}px;
   flex: 1 1 0;
   width: 100%;
   height: auto;
   min-width: 0;
   min-height: 0;
   align-self: stretch;
+
+  > div:first-child {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  > [data-testid="fft-node-info-rail"] {
+    grid-column: 2;
+    grid-row: 1;
+  }
 `);
 
-const NodePreviewSelectionBar = memo(styled.div`
+const NodePreviewInfoRail = memo(styled.div<{ $paired?: boolean }>`
+  box-sizing: border-box;
+  display: ${({ $paired }) => ($paired ? "flex" : "contents")};
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+  padding: ${({ $paired }) => ($paired ? "8px 6px" : "0")};
+  overflow: hidden;
+`);
+
+const NodePreviewSelectionBar = memo(styled.div<{ $paired?: boolean }>`
   position: relative;
   flex: 0 0 44px;
   width: 100%;
@@ -772,9 +803,26 @@ const NodePreviewSelectionBar = memo(styled.div`
   letter-spacing: 0.02em;
   pointer-events: none;
   white-space: nowrap;
+  ${({ $paired }) =>
+    $paired
+      ? `
+        flex: 0 0 auto;
+        min-width: 0;
+        height: auto;
+        min-height: 0;
+        align-items: flex-start;
+        justify-content: flex-start;
+        flex-direction: column;
+        gap: 4px;
+        border-top: 0;
+        border-bottom: 1px solid #cbd5e1;
+        white-space: normal;
+        padding: 4px;
+      `
+      : ""}
 `);
 
-const NodePreviewStatsMeta = memo(styled.div`
+const NodePreviewStatsMeta = memo(styled.div<{ $paired?: boolean }>`
   flex: 0 0 34px;
   width: 100%;
   min-height: 34px;
@@ -790,6 +838,22 @@ const NodePreviewStatsMeta = memo(styled.div`
   font-size: 8px;
   font-weight: 700;
   white-space: nowrap;
+  ${({ $paired }) =>
+    $paired
+      ? `
+        flex: 0 0 auto;
+        min-width: 0;
+        min-height: 0;
+        height: auto;
+        align-items: flex-start;
+        justify-content: flex-start;
+        flex-direction: column;
+        white-space: normal;
+        padding: 4px;
+        gap: 6px;
+        border-top: 0;
+      `
+      : ""}
 `);
 
 const SpectrumRow = memo(styled.div`
@@ -1290,6 +1354,12 @@ export interface FFTCanvasProps {
   signalAreaBounds?: Record<string, { min: number; max: number }>;
   /** Whether the visualization is paused */
   isPaused: boolean;
+  /** Apply the shared waterfall palette to this spectrum trace. */
+  waterfallThemeAffectsSpectrum?: boolean;
+  displayBinSubset?: {
+    mode: "none" | "interleaved";
+    parity: "odd" | "even";
+  };
   /** Target frame rate for the visualization */
   fftFrameRate?: number;
   fftSize?: number;
@@ -1333,6 +1403,11 @@ export interface FFTCanvasProps {
   compact?: boolean;
   /** Tighten FFT margins for small node previews */
   nodePreview?: boolean;
+  /** Put node-preview metadata in a right rail shared with a paired waterfall. */
+  nodePreviewRightRailWidth?: number;
+  nodePreviewRightRailGap?: number;
+  /** Hide the node-preview VFO when the paired waterfall owns the shared VFO. */
+  hideNodePreviewVfo?: boolean;
   /** Multiplier applied to the backing-canvas pixel density. */
   canvasResolutionScale?: number;
   /** Publishes the processed source spectrum to sibling visualization targets. */
@@ -1632,6 +1707,8 @@ const FFTCanvas = memo(
       fftSize,
       fftWindow,
       powerScale,
+      waterfallThemeAffectsSpectrum = false,
+      displayBinSubset,
       removeDcSpike = false,
       isDeviceConnected = true,
       onFrequencyRangeChange,
@@ -1689,6 +1766,9 @@ const FFTCanvas = memo(
       waterfallCanvasBindings,
       compact = false,
       nodePreview = false,
+      nodePreviewRightRailWidth,
+      nodePreviewRightRailGap,
+      hideNodePreviewVfo = false,
       canvasResolutionScale = 1,
       onSpectrumFrame,
       demodulationCenterFreqHz = null,
@@ -1960,17 +2040,22 @@ const FFTCanvas = memo(
     });
     // dataFrameCounter subscription removed — live rendering is driven by
     // useFFTAnimation's rAF loop, and paused-frame tracking uses a polling interval.
-    const fillColor = useMemo(() => {
-      if (fftColor.startsWith("#")) {
-        return `${fftColor}33`; // 20% opacity
-      }
-      return fftColor;
-    }, [fftColor]);
-
     const colormap = useMemo(
-      () => WATERFALL_COLORMAPS[waterfallTheme],
+      () => WATERFALL_COLORMAPS[waterfallTheme] ?? WATERFALL_COLORMAPS.classic,
       [waterfallTheme],
     );
+    const renderFftColor = useMemo(() => {
+      if (!waterfallThemeAffectsSpectrum || colormap.length === 0) return fftColor;
+      const [red, green, blue] = colormap[Math.floor((colormap.length - 1) * 0.84)];
+      return `rgb(${red}, ${green}, ${blue})`;
+    }, [colormap, fftColor, waterfallThemeAffectsSpectrum]);
+    const fillColor = useMemo(() => {
+      if (renderFftColor.startsWith("#")) return `${renderFftColor}33`;
+      if (renderFftColor.startsWith("rgb(")) {
+        return renderFftColor.replace("rgb(", "rgba(").replace(")", ", 0.2)");
+      }
+      return renderFftColor;
+    }, [renderFftColor]);
 
     // Use new hooks for state management
     const canvasState = useCanvasNodes(waterfallCanvasBindings);
@@ -3079,6 +3164,9 @@ const FFTCanvas = memo(
     );
 
     const spectrumOutputBufferRef = useRef<Float32Array | null>(null);
+    const displayBinSubsetBufferRef = useRef<Float32Array | null>(null);
+    const displayBinSubsetRef = useRef(displayBinSubset);
+    displayBinSubsetRef.current = displayBinSubset;
     const dcRemovedSpectrumBufferRef = useRef<Float32Array | null>(null);
     const pendingFftSizeChangeRef = useRef(false);
 
@@ -3630,7 +3718,7 @@ const FFTCanvas = memo(
     ]);
 
     // Refs for volatile rendering parameters to stabilize callbacks
-    const fftColorRef = useRef(fftColor);
+    const fftColorRef = useRef(renderFftColor);
     const fillColorRef = useRef(fillColor);
     const colormapRef = useRef(colormap);
     const waterfallThemeRef = useRef(waterfallTheme);
@@ -3697,7 +3785,7 @@ const FFTCanvas = memo(
     const tooltipSpanRef = useRef<HTMLSpanElement | null>(null);
 
     useEffect(() => {
-      fftColorRef.current = fftColor;
+      fftColorRef.current = renderFftColor;
       fillColorRef.current = fillColor;
       colormapRef.current = colormap;
       waterfallThemeRef.current = waterfallTheme;
@@ -3712,7 +3800,7 @@ const FFTCanvas = memo(
       selectionOverlayRef.current = selectionOverlay;
       nodePreviewRef.current = nodePreview;
     }, [
-      fftColor,
+      renderFftColor,
       fillColor,
       colormap,
       waterfallTheme,
@@ -3732,7 +3820,7 @@ const FFTCanvas = memo(
       overlayDirtyRef.current.grid = true;
       overlayDirtyRef.current.markers = true;
       forceRenderRef.current?.();
-    }, [resolvedThemeMode, fftColor, waterfallTheme]);
+    }, [resolvedThemeMode, renderFftColor, waterfallTheme]);
 
     const forceRenderRef = useRef<((reprocessFrame?: boolean) => void) | null>(
       null,
@@ -5276,7 +5364,24 @@ const FFTCanvas = memo(
           if (invertSpectrum) {
             invertedSpectrumBufferRef.current = spectrumWaveform;
           }
-          const displayWaveform = spectrumWaveform;
+          let displayWaveform = spectrumWaveform;
+          const selectedBinSubset = displayBinSubsetRef.current;
+          if (selectedBinSubset?.mode === "interleaved") {
+            const parity = selectedBinSubset.parity === "odd" ? 1 : 0;
+            const selectedLength = Math.max(
+              0,
+              Math.ceil((spectrumWaveform.length - parity) / 2),
+            );
+            let selected = displayBinSubsetBufferRef.current;
+            if (!selected || selected.length !== selectedLength) {
+              selected = new Float32Array(selectedLength);
+              displayBinSubsetBufferRef.current = selected;
+            }
+            for (let index = 0; index < selectedLength; index += 1) {
+              selected[index] = spectrumWaveform[index * 2 + parity];
+            }
+            displayWaveform = selected;
+          }
           const displayVisualRange = visualRange;
           // Mirror fold follows the setting, not this frame's sign. Arming it
           // only after display.min crosses 0 Hz floors the new negative sliver
@@ -6942,7 +7047,10 @@ const FFTCanvas = memo(
     return (
       <Suspense fallback={<div>Loading FFT visualization…</div>}>
         {nodePreview ? (
-          <NodePreviewLayout>
+          <NodePreviewLayout
+            $rightRailWidth={nodePreviewRightRailWidth}
+            $rightRailGap={nodePreviewRightRailGap}
+          >
             <NodePreviewCanvasWrapper
               ref={spectrumContainerRef}
               style={NODE_PREVIEW_BACKGROUND_STYLE}
@@ -6982,17 +7090,24 @@ const FFTCanvas = memo(
                 />
               )}
             </NodePreviewCanvasWrapper>
-            <Vfo
-              visualState="compact"
-              drawingType="dom"
-              orientation="bottom"
-              frequencyRange={frequencyRange}
-              centerFrequencyHz={(frequencyRange.min + frequencyRange.max) / 2}
-              data-testid="fft-node-mini-vfo"
-              data-center={nodePreviewMiniVfoMetrics?.center}
-              style={{ height: 42, flex: "0 0 42px" }}
-            />
+            {!hideNodePreviewVfo && (
+              <Vfo
+                visualState="compact"
+                drawingType="dom"
+                orientation="bottom"
+                frequencyRange={frequencyRange}
+                centerFrequencyHz={(frequencyRange.min + frequencyRange.max) / 2}
+                data-testid="fft-node-mini-vfo"
+                data-center={nodePreviewMiniVfoMetrics?.center}
+                style={{ height: 42, flex: "0 0 42px" }}
+              />
+            )}
+            <NodePreviewInfoRail
+              $paired={Boolean(nodePreviewRightRailWidth)}
+              data-testid="fft-node-info-rail"
+            >
             <NodePreviewSelectionBar
+              $paired={Boolean(nodePreviewRightRailWidth)}
               data-testid="fft-node-selection-bar"
               data-has-selection={
                 nodePreviewSelectionBarLabels ? "true" : "false"
@@ -7013,7 +7128,10 @@ const FFTCanvas = memo(
                 </span>
               )}
             </NodePreviewSelectionBar>
-            <NodePreviewStatsMeta data-testid="fft-node-stats-meta">
+            <NodePreviewStatsMeta
+              $paired={Boolean(nodePreviewRightRailWidth)}
+              data-testid="fft-node-stats-meta"
+            >
               <span>FFT Size: {effectiveFftSize.toLocaleString()}</span>
               <span>
                 Sample Rate:{" "}
@@ -7030,6 +7148,7 @@ const FFTCanvas = memo(
               </span>
               <span>{deviceName || placeholderSourceLabel || "Unknown"}</span>
             </NodePreviewStatsMeta>
+            </NodePreviewInfoRail>
           </NodePreviewLayout>
         ) : (
           <VisualizerContainer

@@ -103,6 +103,7 @@ const getPersistedSpectrumSettings = (spectrumState: any) => ({
   // WebSocket hydration. Keep only subscriber-local presentation state here.
   vizZoom: spectrumState.vizZoom,
   maxVizZoom: spectrumState.maxVizZoom,
+  vizZoomLimitMode: spectrumState.vizZoomLimitMode,
   fftMinDb: spectrumState.fftMinDb,
   fftMaxDb: spectrumState.fftMaxDb,
   lastKnownRanges: spectrumState.lastKnownRanges,
@@ -443,6 +444,12 @@ export const loadPersistedSdrSettings = () => {
       VISUALIZER_MAX_ZOOM_LIMITS.max,
       Math.max(VISUALIZER_MAX_ZOOM_LIMITS.min, parsed.maxVizZoom),
     );
+    if (
+      parsed.vizZoomLimitMode !== "fft-bin" &&
+      parsed.vizZoomLimitMode !== "arbitrary"
+    ) {
+      parsed.vizZoomLimitMode = initialState.vizZoomLimitMode;
+    }
 
     normalizePersistedTxViewerSettings(parsed);
 

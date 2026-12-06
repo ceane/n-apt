@@ -57,6 +57,11 @@ const LazyFFTNode = React.lazy(() =>
     default: m.FFTNode as DemodNodeComponent,
   })),
 );
+const LazyFFTWaterfallNode = React.lazy(() =>
+  import("@n-apt/demodulation/react-flow/nodes/FFTWaterfallNode").then(
+    (m) => ({ default: m.FFTWaterfallNode as DemodNodeComponent }),
+  ),
+);
 const LazyWaterfallNode = React.lazy(() =>
   import("@n-apt/demodulation/react-flow/nodes/WaterfallNode").then((m) => ({
     default: m.WaterfallNode as DemodNodeComponent,
@@ -164,6 +169,7 @@ export const DEMOD_NODE_REGISTRY: DemodNodeRegistryEntry[] = [
   { flag: "coremlOptions", Component: LazyCoreMLNode },
   { flag: "spikeOptions", Component: LazySpikeDetectionNode },
   { flag: "beatOptions", Component: LazyBeatNode },
+  { flag: "fftWaterfallOptions", Component: LazyFFTWaterfallNode },
   { flag: "fftOptions", Component: LazyFFTNode },
   { flag: "waterfallOptions", Component: LazyWaterfallNode },
   { flag: "spectogramOptions", Component: LazySpectogramNode },

@@ -310,7 +310,7 @@ describe("VisualizerSliders", () => {
     }
   });
 
-  test("allows the zoom slider to reach the 1,125x maximum", () => {
+  test("allows the zoom slider to reach the configured 32,768x maximum", () => {
     const onZoom = jest.fn();
     render(
       <TestWrapper>
@@ -336,7 +336,7 @@ describe("VisualizerSliders", () => {
     } as DOMRect);
 
     fireEvent.mouseDown(track, { clientX: 20, clientY: 0 });
-    expect(onZoom).toHaveBeenCalledWith(1125);
+    expect(onZoom).toHaveBeenCalledWith(32_768);
   });
 
   test("zoom floor action toggles between lock and refocus", () => {
