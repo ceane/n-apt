@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect } from "react";
-import { useNodes, useReactFlow, type Node } from "@xyflow/react";
+import { useReactFlow, useStore, type Node } from "@xyflow/react";
 import styled from "styled-components";
+import { shallow } from "zustand/shallow";
 
 interface PairNodeData extends Record<string, unknown> {
   fftOptions?: boolean;
@@ -92,7 +93,21 @@ export const FFTWaterfallPairControl: React.FC<{
   detached = false,
   canPair = false,
 }) => {
-  const nodes = useNodes();
+  const nodes = useStore(
+    useCallback(
+      (state) =>
+        Array.from(state.nodeLookup.values()).filter((node) => {
+          if (node.id === id) return true;
+          const nodeData = node.data as PairNodeData;
+          return role === "fft"
+            ? nodeData.waterfallOptions === true ||
+                nodeData.analysisOptions === true
+            : nodeData.fftOptions === true;
+        }),
+      [id, role],
+    ),
+    shallow,
+  );
   const { setNodes } = useReactFlow();
   const fftNode = nodes.find(
     (node) =>

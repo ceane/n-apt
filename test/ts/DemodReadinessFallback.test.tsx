@@ -32,6 +32,7 @@ jest.mock("@n-apt/demodulation/context/DemodAudioContext", () => ({
 jest.mock("@n-apt/spectrum", () => ({ Channels: () => null }));
 jest.mock("@n-apt/spectrum/public/useSpectrumStore", () => ({
   useSpectrumStore: () => ({
+    wsConnection: { sdrSettings: {} },
     manualVisualizerPaused: false,
     selectedSourceId: null,
     setVisualizerPause: jest.fn(),
