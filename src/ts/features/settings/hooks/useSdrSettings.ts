@@ -22,6 +22,7 @@ interface UseSdrSettingsProps {
   currentSampleRateHz?: number;
   minReceiveSampleRate?: number;
   sampleRateOptions?: number[];
+  fftSizeOptionsOverride?: readonly number[];
   sdrSettings?: any;
   deviceType?: string;
   onSettingsChange?: (settings: SDRSettings) => void;
@@ -189,6 +190,7 @@ export const useSdrSettings = ({
   currentSampleRateHz,
   minReceiveSampleRate,
   sampleRateOptions: backendSampleRateOptions,
+  fftSizeOptionsOverride,
   sdrSettings,
   deviceType,
   onSettingsChange,
@@ -440,6 +442,11 @@ export const useSdrSettings = ({
   );
 
   const fftSizeOptions = useMemo(() => {
+    const override = fftSizeOptionsOverride
+      ?.filter((size) => Number.isSafeInteger(size) && size > 0)
+      .sort((left, right) => left - right);
+    if (override?.length) return Array.from(new Set(override));
+
     const sizeMap = sdrSettings?.fft?.size_to_frame_rate;
     if (sizeMap) {
       return Object.keys(sizeMap)
@@ -455,7 +462,7 @@ export const useSdrSettings = ({
         ? [sdrSettings.fft.default_size]
         : [];
     return fallback;
-  }, [sdrSettings]);
+  }, [fftSizeOptionsOverride, sdrSettings]);
 
   useEffect(() => {
     if (fftSizeOptions.length > 0 && !fftSizeOptions.includes(state.fftSize)) {

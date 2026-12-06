@@ -190,13 +190,19 @@ export const calculateVisibleFrequencyRange = ({
 
 const CustomNode = React.memo(({ data, id }: { data: any; id: string }) => {
   const entry = resolveDemodNodeEntry(data);
+  const pairClassName =
+    data.fftWaterfallPairId && data.fftWaterfallDetached !== true
+      ? data.fftWaterfallPairRole === "fft"
+        ? "fft-waterfall-paired-top"
+        : "fft-waterfall-paired-bottom"
+      : undefined;
 
   return (
-    <NodeContainer data-nodeid={id}>
+    <NodeContainer data-nodeid={id} className={pairClassName}>
       {!data.sourceNode && (
         <Handle
           type="target"
-          position={Position.Top}
+          position={data.targetHandlePosition ?? Position.Top}
           style={{
             background: "#666",
             border: "1px solid #999",
@@ -215,7 +221,7 @@ const CustomNode = React.memo(({ data, id }: { data: any; id: string }) => {
       {!data.outputNode && (
         <Handle
           type="source"
-          position={Position.Bottom}
+          position={data.sourceHandlePosition ?? Position.Bottom}
           style={{
             background: "#666",
             border: "1px solid #999",
@@ -841,7 +847,10 @@ const DemodRouteSectionInner: React.FC = () => {
         .map((edge) => `${edge.sources[0]}>${edge.targets[0]}`)
         .join(";")}`;
 
-      const cachedPositions = force
+      const isAptAudioFlow = nodesRef.current.some(
+        (candidate) => candidate.data?.aptAudioFlow === true,
+      );
+      const cachedPositions = force || isAptAudioFlow
         ? null
         : layoutCacheRef.current.get(cacheKey);
       if (cachedPositions) {
@@ -953,6 +962,32 @@ const DemodRouteSectionInner: React.FC = () => {
           return next;
         })();
 
+        const aptAudioLayout: Record<string, { x: number; y: number }> | null = (() => {
+          if (!isAptAudioFlow) return null;
+          const readinessY = 360;
+          const readinessHeight = sizeMap.get("demod-readiness")?.h ?? 400;
+          const spanHeight = sizeMap.get("span")?.h ?? 400;
+          const radioHeight = sizeMap.get("radio")?.h ?? 400;
+          const fftHeight = sizeMap.get("fft")?.h ?? 400;
+          const spanRadioY = readinessY + readinessHeight + 100;
+          const fftY =
+            spanRadioY + Math.max(spanHeight, radioHeight) + 100;
+          const waterfall = nodesRef.current.find(
+            (candidate) => candidate.id === "waterfall-analysis",
+          );
+          return {
+            source: { x: 360, y: 40 },
+            "demod-readiness": { x: 360, y: readinessY },
+            span: { x: 40, y: spanRadioY },
+            radio: { x: 680, y: spanRadioY },
+            fft: { x: 40, y: fftY },
+            "waterfall-analysis":
+              waterfall?.data?.fftWaterfallDetached === true
+                ? waterfall.position
+                : { x: 40, y: fftY + fftHeight },
+          };
+        })();
+
         setNodesLocal((nds: Node[]) => {
           let hasPositionChanges = false;
           const nextNodes = nds.map((node: Node) => {
@@ -968,6 +1003,27 @@ const DemodRouteSectionInner: React.FC = () => {
             } else if (txSuiteLayout && txSuiteLayout[node.id]) {
               targetX = txSuiteLayout[node.id].x;
               targetY = txSuiteLayout[node.id].y;
+            } else if (aptAudioLayout?.[node.id]) {
+              targetX = aptAudioLayout[node.id].x;
+              targetY = aptAudioLayout[node.id].y;
+            } else if (node.data?.fftWaterfallPairRole === "waterfall") {
+              if (node.data.fftWaterfallDetached === true) {
+                targetX = node.position.x;
+                targetY = node.position.y;
+              } else {
+                const fftPairNode = nds.find(
+                  (candidate: Node) =>
+                    candidate.data?.fftWaterfallPairId ===
+                      node.data?.fftWaterfallPairId &&
+                    candidate.data?.fftWaterfallPairRole === "fft",
+                );
+                if (fftPairNode) {
+                  targetX = fftPairNode.position.x;
+                  targetY =
+                    fftPairNode.position.y +
+                    (sizeMap.get(fftPairNode.id)?.h ?? 400);
+                }
+              }
             }
 
           const nextNode = {
@@ -1006,6 +1062,33 @@ const DemodRouteSectionInner: React.FC = () => {
   );
 
   const nodeTypes = useMemo(() => NODE_TYPES, []);
+  const nodesForRender = useMemo(() => {
+    const hasUnpairedFft = nodes.some(
+      (node) => node.data?.fftOptions === true && !node.data?.fftWaterfallPairId,
+    );
+    const hasUnpairedWaterfall = nodes.some(
+      (node) =>
+        (node.data?.waterfallOptions === true ||
+          node.data?.analysisOptions === true) &&
+        !node.data?.fftWaterfallPairId,
+    );
+
+    return nodes.map((node) => {
+      const canPair =
+        !node.data?.fftWaterfallPairId &&
+        ((node.data?.fftOptions === true && hasUnpairedWaterfall) ||
+          ((node.data?.waterfallOptions === true ||
+            node.data?.analysisOptions === true) &&
+            hasUnpairedFft));
+      if (Boolean(node.data?.fftWaterfallCanPair) === canPair) {
+        return node;
+      }
+      const data = { ...node.data };
+      if (canPair) data.fftWaterfallCanPair = true;
+      else delete data.fftWaterfallCanPair;
+      return { ...node, data };
+    });
+  }, [nodes]);
 
   const scheduleMeasureAndLayout = useCallback(
     (
@@ -1535,7 +1618,7 @@ const DemodRouteSectionInner: React.FC = () => {
     >
       <VisibleFrequencyRangeContext.Provider value={visibleFrequencyRange}>
         <StyledReactFlow
-          nodes={nodes}
+          nodes={nodesForRender}
           edges={edges}
           style={{
             // Keep the canvas visible while source-specific nodes are adapted
@@ -1557,7 +1640,7 @@ const DemodRouteSectionInner: React.FC = () => {
           onlyRenderVisibleElements={
             isFlowTransitioning || !graphFramed
               ? false
-              : shouldVirtualizeDemodFlowNodes(nodes)
+              : shouldVirtualizeDemodFlowNodes(nodesForRender)
           }
           fitView={false}
         >

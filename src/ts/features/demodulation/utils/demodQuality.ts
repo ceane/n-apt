@@ -5,6 +5,59 @@ export const DEMOD_MIN_FFT_SIZE = 32_768;
 export const DEMOD_REQUIRED_TEMPORAL_RESOLUTION: TemporalResolution =
   "lossless";
 
+export const resolveDemodFftSizeOptions = ({
+  capabilitySizes,
+  configuredSizes,
+  defaultSize,
+  maximumSize,
+}: {
+  capabilitySizes?: readonly number[] | null;
+  configuredSizes?: readonly number[] | null;
+  defaultSize?: number | null;
+  maximumSize?: number | null;
+}): number[] => {
+  const normalize = (sizes: readonly number[] | null | undefined) =>
+    Array.from(
+      new Set(
+        (sizes ?? []).filter(
+          (size) => Number.isSafeInteger(size) && size > 0,
+        ),
+      ),
+    ).sort((left, right) => left - right);
+
+  const advertised = normalize(capabilitySizes);
+  if (advertised.length > 0) return advertised;
+
+  const configured = normalize(configuredSizes);
+  const minimum = DEMOD_MIN_FFT_SIZE;
+  const canUseMinimum =
+    typeof maximumSize === "number" &&
+    Number.isFinite(maximumSize) &&
+    maximumSize >= minimum;
+
+  if (configured.length > 0) {
+    if (!configured.some((size) => size >= minimum) && canUseMinimum) {
+      configured.push(minimum);
+      configured.sort((left, right) => left - right);
+    }
+    return configured;
+  }
+
+  if (
+    typeof defaultSize === "number" &&
+    Number.isSafeInteger(defaultSize) &&
+    defaultSize >= minimum
+  ) {
+    return [defaultSize];
+  }
+
+  if (canUseMinimum) return [minimum];
+
+  return typeof defaultSize === "number" && Number.isSafeInteger(defaultSize)
+    ? [defaultSize]
+    : [];
+};
+
 export interface DemodQualitySettings {
   fftSize: number;
   temporalResolution: TemporalResolution;

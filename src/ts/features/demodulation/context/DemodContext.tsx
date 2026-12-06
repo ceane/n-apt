@@ -176,6 +176,88 @@ const addReadinessNodeToStoredFlow = (
     }
   }
 
+  const hasFmDemodFlow = nodes.some(
+    (node) => node.data?.fmOptions === true || node.data?.aptAudioFlow === true,
+  );
+  const fmSource = nodes.find((node) => node.data?.sourceNode === true);
+  const fmNode = nodes.find((node) => node.data?.fmOptions === true);
+  const radioNode = nodes.find((node) => node.data?.radioOptions === true);
+  if (hasFmDemodFlow && fmSource && radioNode) {
+    const existingReadiness = nodes.find(
+      (node) => node.id === "demod-readiness",
+    );
+    if (existingReadiness) {
+      nodes = nodes.map((node) =>
+        node.id === existingReadiness.id
+          ? {
+              ...node,
+              data: {
+                ...node.data,
+                demodReadinessOptions: true,
+                demodRuleSet: "fm",
+              },
+            }
+          : node,
+      );
+    } else {
+      const readinessTemplate = fallback.nodes.find(
+        (node) => node.id === "demod-readiness",
+      );
+      if (readinessTemplate) {
+        const anchor = fmNode ?? fmSource;
+        nodes = [
+          ...nodes,
+          {
+            ...readinessTemplate,
+            position: { x: anchor.position.x + 400, y: anchor.position.y },
+            data: {
+              ...readinessTemplate.data,
+              demodRuleSet: "fm",
+            },
+          },
+        ];
+      }
+    }
+
+    if (nodes.some((node) => node.id === "demod-readiness")) {
+      const requiredEdges = [
+        {
+          id: "e-source-demod-readiness-migration",
+          source: fmSource.id,
+          target: "demod-readiness",
+          animated: true,
+        },
+      ];
+      if (!nodes.some((node) => node.data?.spanOptions === true)) {
+        requiredEdges.push({
+          id: "e-demod-readiness-radio-migration",
+          source: "demod-readiness",
+          target: radioNode.id,
+          animated: true,
+        });
+      } else {
+        edges = edges.filter(
+          (edge) =>
+            !(
+              edge.source === "demod-readiness" &&
+              edge.target === radioNode.id
+            ),
+        );
+      }
+      for (const requiredEdge of requiredEdges) {
+        if (
+          !edges.some(
+            (edge) =>
+              edge.source === requiredEdge.source &&
+              edge.target === requiredEdge.target,
+          )
+        ) {
+          edges = [...edges, requiredEdge];
+        }
+      }
+    }
+  }
+
   if (nodes.some((node) => node.id === "demod-readiness")) {
     return nodes === stored.nodes && edges === stored.edges
       ? stored

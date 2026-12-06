@@ -30,6 +30,30 @@ const NodeContainerWrapper = styled.div<{ $width?: string }>`
     box-shadow: none;
   }
 
+  &.fft-waterfall-paired-top {
+    padding: 8px 0 0;
+    border-bottom: 0;
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+
+    > .react-flow__handle-bottom {
+      opacity: 0;
+      pointer-events: none;
+    }
+  }
+
+  &.fft-waterfall-paired-bottom {
+    padding: 0 0 8px;
+    border-top: 0;
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+
+    > .react-flow__handle-top {
+      opacity: 0;
+      pointer-events: none;
+    }
+  }
+
   /* Cleanup as requested by user */
 `;
 

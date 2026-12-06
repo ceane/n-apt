@@ -742,18 +742,49 @@ const NodePreviewCanvasWrapper = memo(styled(CanvasWrapper)`
   border-radius: 0;
 `);
 
-const NodePreviewLayout = memo(styled.div`
-  display: flex;
+const NodePreviewLayout = memo(styled.div<{
+  $rightRailWidth?: number;
+  $rightRailGap?: number;
+}>`
+  display: ${({ $rightRailWidth }) => ($rightRailWidth ? "grid" : "flex")};
   flex-direction: column;
+  grid-template-columns: ${({ $rightRailWidth }) =>
+    $rightRailWidth ? `minmax(0, 1fr) ${$rightRailWidth}px` : "none"};
+  grid-template-rows: ${({ $rightRailWidth }) =>
+    $rightRailWidth ? "minmax(0, 1fr)" : "none"};
+  gap: ${({ $rightRailGap }) => $rightRailGap ?? 0}px;
   flex: 1 1 0;
   width: 100%;
   height: auto;
   min-width: 0;
   min-height: 0;
   align-self: stretch;
+
+  > div:first-child {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  > [data-testid="fft-node-info-rail"] {
+    grid-column: 2;
+    grid-row: 1;
+  }
 `);
 
-const NodePreviewSelectionBar = memo(styled.div`
+const NodePreviewInfoRail = memo(styled.div<{ $paired?: boolean }>`
+  box-sizing: border-box;
+  display: ${({ $paired }) => ($paired ? "flex" : "contents")};
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+  padding: ${({ $paired }) => ($paired ? "8px 6px" : "0")};
+  overflow: hidden;
+`);
+
+const NodePreviewSelectionBar = memo(styled.div<{ $paired?: boolean }>`
   position: relative;
   flex: 0 0 44px;
   width: 100%;
@@ -772,9 +803,26 @@ const NodePreviewSelectionBar = memo(styled.div`
   letter-spacing: 0.02em;
   pointer-events: none;
   white-space: nowrap;
+  ${({ $paired }) =>
+    $paired
+      ? `
+        flex: 0 0 auto;
+        min-width: 0;
+        height: auto;
+        min-height: 0;
+        align-items: flex-start;
+        justify-content: flex-start;
+        flex-direction: column;
+        gap: 4px;
+        border-top: 0;
+        border-bottom: 1px solid #cbd5e1;
+        white-space: normal;
+        padding: 4px;
+      `
+      : ""}
 `);
 
-const NodePreviewStatsMeta = memo(styled.div`
+const NodePreviewStatsMeta = memo(styled.div<{ $paired?: boolean }>`
   flex: 0 0 34px;
   width: 100%;
   min-height: 34px;
@@ -790,6 +838,22 @@ const NodePreviewStatsMeta = memo(styled.div`
   font-size: 8px;
   font-weight: 700;
   white-space: nowrap;
+  ${({ $paired }) =>
+    $paired
+      ? `
+        flex: 0 0 auto;
+        min-width: 0;
+        min-height: 0;
+        height: auto;
+        align-items: flex-start;
+        justify-content: flex-start;
+        flex-direction: column;
+        white-space: normal;
+        padding: 4px;
+        gap: 6px;
+        border-top: 0;
+      `
+      : ""}
 `);
 
 const SpectrumRow = memo(styled.div`
@@ -1333,6 +1397,11 @@ export interface FFTCanvasProps {
   compact?: boolean;
   /** Tighten FFT margins for small node previews */
   nodePreview?: boolean;
+  /** Put node-preview metadata in a right rail shared with a paired waterfall. */
+  nodePreviewRightRailWidth?: number;
+  nodePreviewRightRailGap?: number;
+  /** Hide the node-preview VFO when the paired waterfall owns the shared VFO. */
+  hideNodePreviewVfo?: boolean;
   /** Multiplier applied to the backing-canvas pixel density. */
   canvasResolutionScale?: number;
   /** Publishes the processed source spectrum to sibling visualization targets. */
@@ -1689,6 +1758,9 @@ const FFTCanvas = memo(
       waterfallCanvasBindings,
       compact = false,
       nodePreview = false,
+      nodePreviewRightRailWidth,
+      nodePreviewRightRailGap,
+      hideNodePreviewVfo = false,
       canvasResolutionScale = 1,
       onSpectrumFrame,
       demodulationCenterFreqHz = null,
@@ -6942,7 +7014,10 @@ const FFTCanvas = memo(
     return (
       <Suspense fallback={<div>Loading FFT visualization…</div>}>
         {nodePreview ? (
-          <NodePreviewLayout>
+          <NodePreviewLayout
+            $rightRailWidth={nodePreviewRightRailWidth}
+            $rightRailGap={nodePreviewRightRailGap}
+          >
             <NodePreviewCanvasWrapper
               ref={spectrumContainerRef}
               style={NODE_PREVIEW_BACKGROUND_STYLE}
@@ -6982,17 +7057,24 @@ const FFTCanvas = memo(
                 />
               )}
             </NodePreviewCanvasWrapper>
-            <Vfo
-              visualState="compact"
-              drawingType="dom"
-              orientation="bottom"
-              frequencyRange={frequencyRange}
-              centerFrequencyHz={(frequencyRange.min + frequencyRange.max) / 2}
-              data-testid="fft-node-mini-vfo"
-              data-center={nodePreviewMiniVfoMetrics?.center}
-              style={{ height: 42, flex: "0 0 42px" }}
-            />
+            {!hideNodePreviewVfo && (
+              <Vfo
+                visualState="compact"
+                drawingType="dom"
+                orientation="bottom"
+                frequencyRange={frequencyRange}
+                centerFrequencyHz={(frequencyRange.min + frequencyRange.max) / 2}
+                data-testid="fft-node-mini-vfo"
+                data-center={nodePreviewMiniVfoMetrics?.center}
+                style={{ height: 42, flex: "0 0 42px" }}
+              />
+            )}
+            <NodePreviewInfoRail
+              $paired={Boolean(nodePreviewRightRailWidth)}
+              data-testid="fft-node-info-rail"
+            >
             <NodePreviewSelectionBar
+              $paired={Boolean(nodePreviewRightRailWidth)}
               data-testid="fft-node-selection-bar"
               data-has-selection={
                 nodePreviewSelectionBarLabels ? "true" : "false"
@@ -7013,7 +7095,10 @@ const FFTCanvas = memo(
                 </span>
               )}
             </NodePreviewSelectionBar>
-            <NodePreviewStatsMeta data-testid="fft-node-stats-meta">
+            <NodePreviewStatsMeta
+              $paired={Boolean(nodePreviewRightRailWidth)}
+              data-testid="fft-node-stats-meta"
+            >
               <span>FFT Size: {effectiveFftSize.toLocaleString()}</span>
               <span>
                 Sample Rate:{" "}
@@ -7030,6 +7115,7 @@ const FFTCanvas = memo(
               </span>
               <span>{deviceName || placeholderSourceLabel || "Unknown"}</span>
             </NodePreviewStatsMeta>
+            </NodePreviewInfoRail>
           </NodePreviewLayout>
         ) : (
           <VisualizerContainer

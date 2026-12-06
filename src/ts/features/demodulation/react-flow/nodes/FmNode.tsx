@@ -21,10 +21,6 @@ import {
   setSdrSettingsBundle,
 } from "@n-apt/redux/slices/spectrumSlice";
 import { formatFrequency } from "@n-apt/math/frequency";
-import {
-  DEMOD_MIN_FFT_SIZE,
-  DEMOD_REQUIRED_TEMPORAL_RESOLUTION,
-} from "@n-apt/demodulation/utils/demodQuality";
 
 const NodeContainer = styled.div`
   background: ${({ theme }) => theme.colors.background};
@@ -140,8 +136,6 @@ export const FmNode: React.FC<FmNodeProps> = ({ data }) => {
     dispatch(setFmTuneIntent(freqHz));
     dispatch(setFrequencyRange(range));
     const fmSettings = {
-      fftSize: DEMOD_MIN_FFT_SIZE,
-      frameRate: 60,
       fftWindow: "Rectangular",
       gain: 30,
       ppm: 0,
@@ -150,14 +144,11 @@ export const FmNode: React.FC<FmNodeProps> = ({ data }) => {
     };
     dispatch(
       setSdrSettingsBundle({
-        fftSize: fmSettings.fftSize,
-        fftFrameRate: fmSettings.frameRate,
         fftWindow: fmSettings.fftWindow,
         gain: fmSettings.gain,
         ppm: fmSettings.ppm,
         tunerAGC: fmSettings.tunerAGC,
         rtlAGC: fmSettings.rtlAGC,
-        displayTemporalResolution: DEMOD_REQUIRED_TEMPORAL_RESOLUTION,
       }),
     );
     dispatch(sendSettings(fmSettings));

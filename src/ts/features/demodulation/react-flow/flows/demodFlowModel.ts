@@ -597,7 +597,11 @@ export const buildDemodFlowGraph = (sourceMode: SourceMode): DemodFlowGraph => {
       id: "demod-readiness",
       type: "custom",
       position: { ...REFERENCE_CAPTURE_NODE_POSITIONS["demod-readiness"] },
-      data: { label: "Demodulation Readiness", demodReadinessOptions: true },
+      data: {
+        label: "Demodulation Readiness",
+        demodReadinessOptions: true,
+        demodRuleSet: "reference-capture",
+      },
     },
     {
       id: "stimulus",
