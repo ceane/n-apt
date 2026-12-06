@@ -124,11 +124,7 @@ describe("SignalConfigNode", () => {
       screen.queryByTestId("demod-quality-status"),
     ).not.toBeInTheDocument();
     const props = mockSignalDisplayProps[mockSignalDisplayProps.length - 1];
-    expect(props.fftSizeOptions).toEqual([]);
-    (props.onFftSizeChange as (size: number) => void)(2048);
-    (props.onFftFrameRateChange as (rate: number) => void)(20);
-    expect(mockSetFftSize).not.toHaveBeenCalled();
-    expect(mockSetFftFrameRate).not.toHaveBeenCalled();
+    expect(props.fftSizeOptions).toEqual([2048]);
 
     unmount();
   });

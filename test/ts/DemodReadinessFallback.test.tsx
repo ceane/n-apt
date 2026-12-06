@@ -12,6 +12,7 @@ jest.mock("@n-apt/shared/ui/loadEncryptedMlModule", () => ({
 
 jest.mock("@n-apt/demodulation/context/DemodContext", () => ({
   useDemod: () => ({
+    setDemodQualityStatus: jest.fn(),
     selectedBaseline: "audio",
     analysisSession: { state: "idle" },
     demodQualityStatus: null,
