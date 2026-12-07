@@ -21,6 +21,9 @@ const SectionList = styled.div`
 
 const SectionLinkButton = styled.button<{ $isActive: boolean }>`
   position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: calc(${(props) => props.theme.spacing.xs} * 1.25)
     calc(${(props) => props.theme.spacing.sm} * 1.25);
   border: 1px solid
@@ -49,6 +52,14 @@ const SectionLinkButton = styled.button<{ $isActive: boolean }>`
   }
 `;
 
+const SectionNumber = styled.span`
+  flex: 0 0 20px;
+  color: ${(props) => props.theme.textMuted};
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.72;
+`;
+
 export interface PreferencesSidebarSection {
   id: string;
   label: string;
@@ -68,7 +79,7 @@ export const PreferencesSidebar: React.FC<PreferencesSidebarProps> = ({
   return (
     <PreferencesSidebarRoot data-sidebar-section="preferences">
       <SectionList role="group" aria-label="Preferences sections">
-        {sections.map((section) => (
+        {sections.map((section, index) => (
           <SectionLinkButton
             key={section.id}
             type="button"
@@ -76,7 +87,10 @@ export const PreferencesSidebar: React.FC<PreferencesSidebarProps> = ({
             onClick={() => onSectionClick(section.id)}
             data-section-id={section.id}
           >
-            {section.label}
+            <SectionNumber aria-hidden="true">
+              {String(index + 1).padStart(2, "0")}
+            </SectionNumber>
+            <span>{section.label}</span>
           </SectionLinkButton>
         ))}
       </SectionList>

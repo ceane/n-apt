@@ -94,6 +94,7 @@ const PageContent = styled.div`
   flex: 1;
   min-width: 0;
   padding: clamp(24px, 4vw, 56px);
+  padding-bottom: clamp(12px, 2vw, 24px);
   background: ${(props) => props.theme.background};
   color: ${(props) => props.theme.textPrimary};
 `;
@@ -196,6 +197,18 @@ const SectionTitle = styled.h2`
     color: ${(props) => props.theme.textSecondary};
     opacity: 0.6;
   }
+`;
+
+const ExtrasSectionTitle = styled.h2`
+  width: 100%;
+  margin: 0 0 24px;
+  padding: 8px 0;
+  color: ${(props) => props.theme.textPrimary};
+  font-family: ${(props) => props.theme.typography.sans};
+  font-size: clamp(28px, 4vw, 40px);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  text-align: center;
 `;
 
 const SettingsSubsectionTitle = styled(SectionTitle)`
@@ -324,8 +337,9 @@ const PreferencesExtrasRoot = styled.footer`
   display: flex;
   flex-direction: column;
   gap: 32px;
-  margin-top: 16px;
+  margin-top: 0;
   padding: clamp(24px, 4vw, 56px);
+  padding-top: clamp(12px, 2vw, 24px);
   background: ${(props) => props.theme.background};
   color: ${(props) => props.theme.textPrimary};
   border-top: 1px solid ${(props) => props.theme.border};
@@ -339,34 +353,59 @@ const towerBounce = keyframes`
   75% { transform: translateY(-18px) rotate(10deg) scale(0.94, 1.08); }
 `;
 
-const ExtrasColumns = styled.div`
-  display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-  gap: 24px;
-  align-items: start;
-  @media (max-width: 640px) {
+const ExtrasTowerGrid = styled(LinkCardGrid)`
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+
+  & > [aria-hidden="true"] {
+    grid-column: 4;
+    grid-row: 1 / span 2;
+  }
+
+  @media (max-width: 1200px) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+
+    & > [aria-hidden="true"] {
+      grid-column: 3;
+      grid-row: 1 / span 3;
+    }
+  }
+
+  @media (max-width: 900px) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  @media (max-width: 760px) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+
+    & > [aria-hidden="true"] {
+      grid-column: 1 / -1;
+      grid-row: auto;
+    }
+  }
+
+  @media (max-width: 560px) {
     grid-template-columns: minmax(0, 1fr);
   }
 `;
 
-const ExtrasContent = styled.div`
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-`;
-
 const TowerDanceTrack = styled.div`
   position: sticky;
-  bottom: 16px;
-  align-self: end;
-  min-height: 440px;
+  top: 16px;
+  align-self: start;
+  height: 480px;
+  min-width: 0;
   display: flex;
   justify-content: center;
   align-items: end;
-  overflow: hidden;
+  overflow: visible;
 
   @media (max-width: 640px) {
+    position: static;
+    top: auto;
+    height: 360px;
+  }
+
+  @media (max-width: 760px) {
     position: static;
   }
 `;
@@ -1415,83 +1454,84 @@ const PreferencesExtrasSection: React.FC = () => {
   return (
     <PreferencesExtrasRoot>
       <SettingsSectionBlock data-settings-section="extras">
-        <ExtrasColumns>
-          <ExtrasContent>
-            <SectionTitle>Extras</SectionTitle>
-            <Attribution>
-              <AttributionTitle>Attribution</AttributionTitle>
-              <AttributionRow>
-                <AttributionBadge>CC BY-SA</AttributionBadge>
-                <span>
-                  Tower data provided by{" "}
-                  <AttributionLink
-                    href="https://opencellid.org/"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    OpenCellID
-                  </AttributionLink>
-                  .
-                </span>
-              </AttributionRow>
-              <AttributionDetail>
-                CC BY-SA 4.0 license. Not for commercial use without proper
-                licensing.
-              </AttributionDetail>
-              <AttributionSourceRow>
-                <AttributionBadge>SDR++</AttributionBadge>
-                <span>
-                  Waterfall colormaps adapted from the{" "}
-                  <AttributionLink
-                    href="https://github.com/AlexandreRouma/SDRPlusPlus/tree/master/root/res/colormaps"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    SDR++ colormap collection
-                  </AttributionLink>
-                  .
-                </span>
-              </AttributionSourceRow>
-              <AttributionAuthorList aria-label="SDR++ waterfall colormap authors">
-                <AttributionAuthor>
-                  <AttributionAuthorName>Youssef Touil</AttributionAuthorName>
-                  <span> — Classic</span>
-                </AttributionAuthor>
-                <AttributionAuthor>
-                  <AttributionAuthorName>Paul (PD0SWL)</AttributionAuthorName>
-                  <span> — Classic Green</span>
-                </AttributionAuthor>
-                <AttributionAuthor>
-                  <AttributionAuthorName>Ryzerth</AttributionAuthorName>
-                  <span> — Electric, Grey Scale, WebSDR</span>
-                </AttributionAuthor>
-                <AttributionAuthor>
-                  <AttributionAuthorName>csete</AttributionAuthorName>
-                  <span> — GQRX</span>
-                </AttributionAuthor>
-                <AttributionAuthor>
-                  <AttributionAuthorName>B.I.D.S.</AttributionAuthorName>
-                  <span> — Inferno, Magma, Plasma, Viridis</span>
-                </AttributionAuthor>
-                <AttributionAuthor>
-                  <AttributionAuthorName>Yaroslav Andrianov</AttributionAuthorName>
-                  <span> — Smoke, Temper Colors, Vivid</span>
-                </AttributionAuthor>
-                <AttributionAuthor>
-                  <AttributionAuthorName>Google AI</AttributionAuthorName>
-                  <span> — Turbo</span>
-                </AttributionAuthor>
-              </AttributionAuthorList>
-            </Attribution>
+        <ExtrasSectionTitle>Extras</ExtrasSectionTitle>
+        <Attribution>
+          <AttributionTitle>Attribution</AttributionTitle>
+          <AttributionRow>
+            <AttributionBadge>CC BY-SA</AttributionBadge>
+            <span>
+              Tower data provided by{" "}
+              <AttributionLink
+                href="https://opencellid.org/"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                OpenCellID
+              </AttributionLink>
+              .
+            </span>
+          </AttributionRow>
+          <AttributionDetail>
+            CC BY-SA 4.0 license. Not for commercial use without proper
+            licensing.
+          </AttributionDetail>
+          <AttributionSourceRow>
+            <AttributionBadge>SDR++</AttributionBadge>
+            <span>
+              Waterfall colormaps adapted from the{" "}
+              <AttributionLink
+                href="https://github.com/AlexandreRouma/SDRPlusPlus/tree/master/root/res/colormaps"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                SDR++ colormap collection
+              </AttributionLink>
+              .
+            </span>
+          </AttributionSourceRow>
+          <AttributionAuthorList aria-label="SDR++ waterfall colormap authors">
+            <AttributionAuthor>
+              <AttributionAuthorName>Youssef Touil</AttributionAuthorName>
+              <span> — Classic</span>
+            </AttributionAuthor>
+            <AttributionAuthor>
+              <AttributionAuthorName>Paul (PD0SWL)</AttributionAuthorName>
+              <span> — Classic Green</span>
+            </AttributionAuthor>
+            <AttributionAuthor>
+              <AttributionAuthorName>Ryzerth</AttributionAuthorName>
+              <span> — Electric, Grey Scale, WebSDR</span>
+            </AttributionAuthor>
+            <AttributionAuthor>
+              <AttributionAuthorName>csete</AttributionAuthorName>
+              <span> — GQRX</span>
+            </AttributionAuthor>
+            <AttributionAuthor>
+              <AttributionAuthorName>B.I.D.S.</AttributionAuthorName>
+              <span> — Inferno, Magma, Plasma, Viridis</span>
+            </AttributionAuthor>
+            <AttributionAuthor>
+              <AttributionAuthorName>Yaroslav Andrianov</AttributionAuthorName>
+              <span> — Smoke, Temper Colors, Vivid</span>
+            </AttributionAuthor>
+            <AttributionAuthor>
+              <AttributionAuthorName>Google AI</AttributionAuthorName>
+              <span> — Turbo</span>
+            </AttributionAuthor>
+          </AttributionAuthorList>
+        </Attribution>
 
-            <LinkCardGrid $columns={3} data-columns="3" aria-label="Useful links">
-              {FOOTER_LINK_CARDS.map((card) => (
-                <LinkCardItemView key={card.title} {...card} />
-              ))}
-            </LinkCardGrid>
-          </ExtrasContent>
+        <ExtrasTowerGrid $columns={4} data-columns="4" aria-label="Featured extras">
+          {FOOTER_LINK_CARDS.slice(0, 6).map((card) => (
+            <LinkCardItemView key={card.title} {...card} />
+          ))}
           <ExtrasTowerDance />
-        </ExtrasColumns>
+        </ExtrasTowerGrid>
+        <LinkCardGrid $columns={4} data-columns="4" aria-label="Useful links">
+          {FOOTER_LINK_CARDS.slice(6).map((card) => (
+            <LinkCardItemView key={card.title} {...card} />
+          ))}
+        </LinkCardGrid>
       </SettingsSectionBlock>
     </PreferencesExtrasRoot>
   );
