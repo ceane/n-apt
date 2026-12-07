@@ -68,7 +68,7 @@ export default function ExtrasTowerScene({ isCellTower }: { isCellTower: boolean
       orthographic
       dpr={[1, 1.5]}
       frameloop="demand"
-      camera={{ position: [7, 7, 20], zoom: 31 }}
+      camera={{ position: [7, 7, 20], zoom: 27.5 }}
     >
       <ambientLight intensity={1.6} />
       <directionalLight position={[4, 9, 6]} intensity={2.4} />
