@@ -300,7 +300,7 @@ impl AcquisitionWorker {
       }
 
       let current_fft_size = processor.fft_processor.config().fft_size;
-      let timestamp = chrono::Utc::now().timestamp_millis();
+      let timestamp = jiff::Timestamp::now().as_millisecond();
       if let Some(pending) = processor.frame.pending_freq.take() {
         if pending != processor.get_center_frequency() {
           // Keep device I/O free of logger formatting and synchronization.

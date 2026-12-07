@@ -945,7 +945,7 @@ async fn run_runtime(
         {
           let published = stream_manager.publish_iq_frame_with_sample_encoding(
             &key,
-            chrono::Utc::now().timestamp_millis(),
+            jiff::Timestamp::now().as_millisecond(),
             Some(center_frequency.into()),
             sample_rate,
             iq_data,
