@@ -1,0 +1,89 @@
+name: Dependabot auto-merge
+
+on:
+  workflow_run:
+    workflows: ["Tests"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  merge-dependabot:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      checks: read
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Merge a Dependabot PR after all checks pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # This privileged workflow uses only GitHub API data; it never checks out PR code.
+          run_json="$(gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}")"
+          if [[ "$(jq -r '.name' <<< "$run_json")" != "Tests" ||
+                "$(jq -r '.event' <<< "$run_json")" != "pull_request" ||
+                "$(jq -r '.conclusion' <<< "$run_json")" != "success" ||
+                "$(jq -r '.actor.login' <<< "$run_json")" != "dependabot[bot]" ]]; then
+            echo "Run is not a successful Dependabot pull request test run; leaving PR open."
+            exit 0
+          fi
+
+          jobs_json="$(gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}/jobs?per_page=100")"
+          required_jobs=(frontend-typecheck frontend-tests security-script-tests rust-tests rust-performance-tests wasm-tests integration-tests)
+          for job in "${required_jobs[@]}"; do
+            if ! jq -e --arg name "$job" 'any(.jobs[]; .name == $name and .status == "completed" and .conclusion == "success")' <<< "$jobs_json" >/dev/null; then
+              echo "Required test job $job did not pass; leaving PR open."
+              exit 0
+            fi
+          done
+
+          pr_json="$(gh pr list --repo "$REPOSITORY" --state open --head "$RUN_BRANCH" --json number,author,headRefOid,baseRefName)"
+          pr_number="$(jq -r --arg sha "$RUN_HEAD_SHA" 'map(select(.author.login == "dependabot[bot]" and .headRefOid == $sha and .baseRefName == "main")) | if length == 1 then .[0].number else empty end' <<< "$pr_json")"
+          if [[ -z "$pr_number" ]]; then
+            echo "No matching open Dependabot PR for this tested head; leaving PR open."
+            exit 0
+          fi
+
+          # CodeQL and any other checks on the same head must also finish without a failure.
+          check_state="pending"
+          for attempt in $(seq 1 30); do
+            checks_json="$(gh api "repos/${REPOSITORY}/commits/${RUN_HEAD_SHA}/check-runs?per_page=100")"
+            check_state="$(jq -r '[.check_runs[]] | group_by(.name) | map(max_by(.started_at)) | if any(.[]; .status == "completed" and (.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out" or .conclusion == "action_required" or .conclusion == "stale")) then "failed" elif all(.[]; .status == "completed" and (.conclusion == "success" or .conclusion == "neutral" or .conclusion == "skipped")) then "ready" else "pending" end' <<< "$checks_json")"
+            if [[ "$check_state" == "ready" || "$check_state" == "failed" ]]; then
+              break
+            fi
+            sleep 20
+          done
+          if [[ "$check_state" != "ready" ]]; then
+            echo "Checks failed or remained pending; leaving PR open."
+            exit 0
+          fi
+
+          # Recheck the PR head immediately before merging; the SHA is also sent as a merge precondition.
+          pr_json="$(gh pr list --repo "$REPOSITORY" --state open --head "$RUN_BRANCH" --json number,author,headRefOid,baseRefName)"
+          pr_number="$(jq -r --arg sha "$RUN_HEAD_SHA" 'map(select(.author.login == "dependabot[bot]" and .headRefOid == $sha and .baseRefName == "main")) | if length == 1 then .[0].number else empty end' <<< "$pr_json")"
+          if [[ -z "$pr_number" ]]; then
+            echo "Dependabot PR changed while checks were finishing; leaving it open."
+            exit 0
+          fi
+
+          merge_json="$(gh api "repos/${REPOSITORY}/pulls/${pr_number}/merge" --method PUT -f sha="$RUN_HEAD_SHA" -f merge_method=squash)"
+          if [[ "$(jq -r '.merged' <<< "$merge_json")" != "true" ]]; then
+            echo "GitHub did not merge PR #${pr_number}: $(jq -r '.message // "unknown reason"' <<< "$merge_json")"
+            exit 1
+          fi
+          echo "Merged Dependabot PR #${pr_number} at $(jq -r '.sha' <<< "$merge_json")."
