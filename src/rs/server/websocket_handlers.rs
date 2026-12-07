@@ -429,7 +429,7 @@ pub(crate) fn build_tx_monitor_frame_from_iq(
     sequence,
     center_frequency_hz: Some(view_center_hz.round().max(1.0) as u32),
     waveform_span_hz: None,
-    timestamp: chrono::Utc::now().timestamp_millis(),
+    timestamp: jiff::Timestamp::now().as_millisecond(),
     data_type: Some("iq_raw".to_string()),
     sample_rate: Some(sample_rate),
     power_scale: Some(PowerScale::DBm),

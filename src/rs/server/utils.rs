@@ -2005,7 +2005,8 @@ pub fn save_capture_file_multi(
     format!("Failed to create durable capture directory: {}", e)
   })?;
 
-  let timestamp = chrono::Utc::now().format("%Y%m%d_%H%M%S").to_string();
+  let now = jiff::Timestamp::now();
+  let timestamp = now.strftime("%Y%m%d_%H%M%S").to_string();
   let track_filename_segment =
     reference_track_filename_segment(result.capture_labels.as_deref())
       .map(|segment| format!("_{segment}"))
@@ -2029,7 +2030,8 @@ pub fn save_capture_file_multi(
   };
 
   let path = temp_dir.join(&filename);
-  let timestamp_utc = chrono::Utc::now().to_rfc3339();
+  let timestamp_utc =
+    now.display_with_offset(jiff::tz::offset(0)).to_string();
 
   // Basic metadata shared by both formats
   let mut meta_obj = serde_json::json!({

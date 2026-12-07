@@ -182,7 +182,7 @@ tokio-tungstenite = "0.30"
 redis = { version = "1.8.1", features = ["aio", "tokio-comp"] }
 env_logger = "0.11"
 futures-util = "0.3"
-chrono = { version = "0.4", features = ["serde", "wasmbind"] }
+jiff = { version = "0.2.39", default-features = false, features = ["std"] }
 # Encryption: AES-256-GCM for payload encryption, HMAC/PBKDF2 for auth
 aes-gcm = "0.11"
 zeroize = "1.8"
@@ -204,7 +204,7 @@ webauthn-rs-proto = "0.5"
 uuid = { version = "1.29.1", features = ["v4"] }
 # Hot reloading and configuration
 notify = "9.0.0"
-serde_yaml = "0.9"
+serde_yaml = { package = "noyalib-serde-yaml", version = "0.0.64" }
 regex = "1"
 # Input validation and sanitization
 validator = { version = "0.21", features = ["derive"] }

@@ -17,6 +17,6 @@ pub fn now_millis() -> i64 {
   }
   #[cfg(not(target_arch = "wasm32"))]
   {
-    chrono::Utc::now().timestamp_millis()
+    jiff::Timestamp::now().as_millisecond()
   }
 }

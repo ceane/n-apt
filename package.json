@@ -312,6 +312,10 @@
     "react-inspector": {
       "react": "^19.2.4"
     },
+    "@ladle/react": {
+      "vite": "^6.4.6"
+    },
+    "highlight.js": "11.12.0",
     "protobufjs": "^7.6.2",
     "qs": "^6.15.2",
     "ws": "^8.23.0",
@@ -331,7 +335,7 @@
     "proxy-addr": "^2.0.8",
     "source-map-js": "^1.2.2",
     "ip-address": "^10.7.1",
-    "minimatch": "^11.0.8",
+    "minimatch": "^11.0.10",
     "glob": "^14.0.7",
     "deepmerge": "4.1.1",
     "cross-spawn": "^7.1.2"
