@@ -98,7 +98,8 @@ describe("PreferencesRoute", () => {
     expect(logoutLink).toHaveTextContent(
       "Logging out prevents unauthorized use of the app or access to your I/Q captures.",
     );
-    expect(miscellaneous?.querySelector('[data-columns="3"]')).not.toBeNull();
+    expect(miscellaneous?.querySelector('[aria-label="Featured extras"][data-columns="4"]')).not.toBeNull();
+    expect(miscellaneous?.querySelector('[aria-label="Useful links"][data-columns="4"]')).not.toBeNull();
   });
 
   it("links to the Diagnostics / Anti-Aliasing I/Q capture test", () => {
